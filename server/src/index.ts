@@ -31,6 +31,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exit(2);
   }
   const pool = new pg.Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 2000 });
+  // An idle client lost on a DB restart emits 'error'; unhandled, it would kill the process.
+  pool.on("error", (err) => console.error("pg pool error:", err.message));
   const port = Number(process.env.PORT ?? 3000);
   await startServer(pool, port);
   console.log(`server listening on ${port}`);

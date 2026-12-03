@@ -1,0 +1,49 @@
+name: clms
+
+x-server: &server
+  build: { context: ., dockerfile: Dockerfile }
+  environment:
+    DATABASE_URL: postgres://clms:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/clms
+    JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: clms
+      POSTGRES_DB: clms
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: [dbdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U clms -d clms"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    <<: *server
+    command: ["sh", "-c", "node src/db/migrate.ts migrate && node src/db/migrate.ts seed"]
+    depends_on: { db: { condition: service_healthy } }
+    restart: "no"
+
+  server:
+    <<: *server
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  client:
+    build: { context: ., dockerfile: client/Dockerfile }
+    ports: ["${CLIENT_PORT:-8080}:80"]
+    depends_on: { server: { condition: service_healthy } }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  dbdata:

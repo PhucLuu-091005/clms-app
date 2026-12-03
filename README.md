@@ -33,3 +33,12 @@ Checkers and the watchdog stay independent of each other, `server`, `worker` and
 | `DATABASE_URL=... npm run db:seed` | Add the demo accounts `parent.a@clms.test` and `parent.b@clms.test` (password `Clms-demo-2026`) |
 
 `npm test` runs the database tests only when `TEST_DATABASE_URL` points to a PostgreSQL 16 server, for example `postgres://postgres:pg@localhost:55432/postgres` after `docker run -d --rm -e POSTGRES_PASSWORD=pg -p 55432:5432 postgres:16`. Each test file creates and drops its own database.
+
+## Run with Docker
+
+```
+cp .env.example .env   # then change the placeholder secrets
+docker compose up -d --build --wait --wait-timeout 120
+```
+
+The client listens on `http://localhost:${CLIENT_PORT:-8080}`. The client proxies `/api` to the server, so `/api/health` returns the server and database state. `.env` stays out of git. Compose stops with an error when `POSTGRES_PASSWORD` or `JWT_SECRET` is missing. Stop with `docker compose down -v`.
