@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
+import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -144,6 +145,65 @@ describe.skipIf(!testDatabaseUrl)("auth API", () => {
 
     it("login with malformed JSON answers 400 VALIDATION", async () => {
       const res = await call("POST", "/auth/login", { raw: "{bad" });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: "VALIDATION" });
+    });
+  });
+
+  describe("AC2: register", () => {
+    const fresh = { email: "New.Parent@clms.test", password: "Fresh-pass-2026" };
+
+    it("creates the parent, answers 201 with a session, and stores only a bcrypt hash", async () => {
+      const res = await call("POST", "/auth/register", { body: fresh });
+      expect(res.status).toBe(201);
+      const text = await res.text();
+      expect(text).not.toContain("$2");
+      const parent = JSON.parse(text);
+      expect(parent).toEqual({ id: expect.any(String), email: "new.parent@clms.test" });
+      expect(res.headers.get("set-cookie")).toMatch(/^clms_session=[^;]+;.*HttpOnly; Secure; SameSite=Strict/);
+
+      const me = await call("GET", "/auth/me", { cookie: sessionOf(res) });
+      expect(await me.json()).toEqual(parent);
+
+      const { rows } = await db.client.query("SELECT password_hash FROM parents WHERE id = $1", [parent.id]);
+      expect(rows[0].password_hash).toMatch(/^\$2[aby]\$10\$/);
+      expect(rows[0].password_hash).not.toContain(fresh.password);
+      expect(await bcrypt.compare(fresh.password, rows[0].password_hash)).toBe(true);
+
+      expect((await call("POST", "/auth/login", { body: fresh })).status).toBe(200);
+    });
+
+    it.each([
+      ["the same email", "new.parent@clms.test"],
+      ["the email in another case", "NEW.PARENT@CLMS.TEST"],
+      ["a seed email", SEED.email],
+    ])("answers 409 CONFLICT for %s", async (_label, email) => {
+      const res = await call("POST", "/auth/register", { body: { email, password: "Other-pass-2026" } });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ code: "CONFLICT", message: expect.any(String) });
+      expect(res.headers.get("set-cookie")).toBeNull();
+    });
+
+    it.each([
+      ["a bad email", { email: "a@b", password: "Fresh-pass-2026" }],
+      ["a 7-char password", { email: "v1@clms.test", password: "1234567" }],
+      ["a 73-char password", { email: "v2@clms.test", password: "x".repeat(73) }],
+      ["a missing email", { password: "Fresh-pass-2026" }],
+      ["a missing password", { email: "v3@clms.test" }],
+      ["an array body", [1, 2]],
+    ])("answers 400 VALIDATION for %s", async (_label, body) => {
+      const res = await call("POST", "/auth/register", { body });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ code: "VALIDATION", message: expect.any(String) });
+    });
+
+    it("accepts a 72-char password", async () => {
+      const res = await call("POST", "/auth/register", { body: { email: "long@clms.test", password: "x".repeat(72) } });
+      expect(res.status).toBe(201);
+    });
+
+    it("answers 400 VALIDATION for malformed JSON", async () => {
+      const res = await call("POST", "/auth/register", { raw: "{bad" });
       expect(res.status).toBe(400);
       expect(await res.json()).toMatchObject({ code: "VALIDATION" });
     });
