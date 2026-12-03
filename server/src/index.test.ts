@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { afterEach, describe, expect, it } from "vitest";
-import { createPool, startServer } from "./index.js";
+import { createApp, createPool } from "./index.js";
 import { testDatabaseUrl } from "./db/test-db.js";
 
 const closers: Array<() => Promise<void>> = [];
@@ -13,7 +13,10 @@ afterEach(async () => {
 
 async function getHealth(databaseUrl: string) {
   const pool = new pg.Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 1000 });
-  const server = await startServer(pool, 0, "test-secret-test-secret-test-secret-0123");
+  // Bound to 127.0.0.1, not "::": on macOS another process can hold 127.0.0.1 on the same port and answer instead.
+  const server = await new Promise<import("node:http").Server>((resolve) => {
+    const s = createApp(pool, "test-secret-test-secret-test-secret-0123").listen(0, "127.0.0.1", () => resolve(s));
+  });
   closers.push(async () => {
     server.close();
     await pool.end();
