@@ -13,7 +13,7 @@ afterEach(async () => {
 
 async function getHealth(databaseUrl: string) {
   const pool = new pg.Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 1000 });
-  const server = await startServer(pool, 0);
+  const server = await startServer(pool, 0, "test-secret-test-secret-test-secret-0123");
   closers.push(async () => {
     server.close();
     await pool.end();
@@ -39,7 +39,12 @@ describe("GET /health", () => {
 describe("process lifecycle", () => {
   it("exits 0 on SIGTERM", async () => {
     const child = spawn(process.execPath, [fileURLToPath(new URL("./index.ts", import.meta.url))], {
-      env: { ...process.env, DATABASE_URL: "postgres://x:x@127.0.0.1:1/x", PORT: "0" },
+      env: {
+        ...process.env,
+        DATABASE_URL: "postgres://x:x@127.0.0.1:1/x",
+        PORT: "0",
+        JWT_SECRET: "test-secret-test-secret-test-secret-0123",
+      },
       stdio: ["ignore", "pipe", "inherit"],
     });
     await new Promise((resolve) => child.stdout.once("data", resolve));
