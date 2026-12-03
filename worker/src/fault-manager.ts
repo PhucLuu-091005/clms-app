@@ -9,7 +9,7 @@ export interface FaultManagerOptions {
   probe: (checker: Checker) => Promise<boolean>;
   cooldownMs?: number;
   now?: () => number;
-  record?: (event: FaultEvent) => void;
+  record?: (event: FaultEvent) => unknown;
 }
 
 const FAULT_LIMIT = 3;
@@ -17,6 +17,14 @@ const FAULT_LIMIT = 3;
 export const COOLDOWN_MS = 30_000;
 
 export function createFaultManager({ probe, cooldownMs = COOLDOWN_MS, now = Date.now, record }: FaultManagerOptions) {
+  // A failing fault log must not cost a computed decision or crash the worker.
+  const emit = (event: FaultEvent) => {
+    try {
+      Promise.resolve(record?.(event)).catch((err) => console.error("checker fault record:", err));
+    } catch (err) {
+      console.error("checker fault record:", err);
+    }
+  };
   const state = Object.fromEntries(CHECKERS.map((c) => [c, { faults: 0 }])) as Record<
     Checker,
     { faults: number; isolatedAt?: number; probe?: Promise<void> }
@@ -38,10 +46,10 @@ export function createFaultManager({ probe, cooldownMs = COOLDOWN_MS, now = Date
           continue;
         }
         s.faults++;
-        record?.({ checker: c, kind, detail: `${s.faults} in a row` });
+        emit({ checker: c, kind, detail: `${s.faults} in a row` });
         if (s.faults >= FAULT_LIMIT) {
           s.isolatedAt = now();
-          record?.({ checker: c, kind: "ISOLATED", detail: `after ${FAULT_LIMIT} consecutive faults` });
+          emit({ checker: c, kind: "ISOLATED", detail: `after ${FAULT_LIMIT} consecutive faults` });
         }
       }
     },
@@ -57,10 +65,10 @@ export function createFaultManager({ probe, cooldownMs = COOLDOWN_MS, now = Date
             s.probe = undefined;
             if (ok) {
               state[c] = { faults: 0 };
-              record?.({ checker: c, kind: "READMITTED", detail: "recovery probe passed" });
+              emit({ checker: c, kind: "READMITTED", detail: "recovery probe passed" });
             } else {
               s.isolatedAt = now();
-              record?.({ checker: c, kind: "PROBE_FAILED", detail: "recovery probe failed" });
+              emit({ checker: c, kind: "PROBE_FAILED", detail: "recovery probe failed" });
             }
           });
       }
@@ -81,7 +89,7 @@ export async function probeChecker(
   { timeoutMs = CHECKER_TIMEOUT_MS, fetch: fetchFn = fetch }: { timeoutMs?: number; fetch?: typeof fetch } = {},
 ): Promise<boolean> {
   try {
-    const health = await fetchFn(`${url}/health`, { signal: AbortSignal.timeout(timeoutMs) });
+    const health = await fetchFn(`${url}/health`, { redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
     await health.body?.cancel();
     if (health.status !== 200) return false;
   } catch {

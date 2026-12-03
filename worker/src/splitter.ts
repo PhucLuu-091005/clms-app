@@ -41,6 +41,8 @@ export async function ask(
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(request),
+      // A faulty checker must not steer the worker to another internal URL.
+      redirect: "error",
       signal: controller.signal,
     });
     const text = await readCapped(res);

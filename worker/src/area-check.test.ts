@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAreaCheck } from "./area-check.ts";
+import { split } from "./splitter.ts";
 import type { FaultEvent } from "./fault-manager.ts";
 import type { Checker } from "./splitter.ts";
 import { answer, hang, startStub, type Stub, type StubHandler } from "./test-stub.ts";
@@ -27,6 +28,8 @@ beforeAll(async () => {
   const [A, B, C] = await Promise.all([startStub(), startStub(), startStub()]);
   stubs = { A: A!, B: B!, C: C! };
   urls = { A: A!.url, B: B!.url, C: C!.url };
+  // The first fetch in a process loads undici; keep that cost out of the timed tests.
+  await split({ point: inside, area }, { urls });
 });
 afterAll(() => Promise.all(Object.values(stubs).map((s) => s.close())));
 beforeEach(() => {
@@ -68,7 +71,7 @@ describe("createAreaCheck", () => {
   });
 
   it("AC4: three faulty cycles isolate a checker, it is not called, then a passing probe readmits it", async () => {
-    const check = makeCheck({ timeoutMs: 50 });
+    const check = makeCheck({ timeoutMs: 150 });
     stubs.B.handle = hang;
     for (let i = 0; i < 3; i++) expect((await check.check(inside, area)).votes.B).toBe("TIMEOUT");
     expect(events.at(-1)).toMatchObject({ checker: "B", kind: "ISOLATED" });
@@ -87,7 +90,7 @@ describe("createAreaCheck", () => {
   });
 
   it("AC4: a probe with a wrong known answer keeps the checker isolated", async () => {
-    const check = makeCheck({ timeoutMs: 50 });
+    const check = makeCheck({ timeoutMs: 150 });
     stubs.C.handle = answer("OUTSIDE");
     for (let i = 0; i < 3; i++) await check.check(inside, area);
     expect(check.faults.isolated()).toEqual(new Set(["C"]));
@@ -98,7 +101,7 @@ describe("createAreaCheck", () => {
   });
 
   it("D3-8: with fewer than two checkers in use every result is UNKNOWN", async () => {
-    const check = makeCheck({ timeoutMs: 50 });
+    const check = makeCheck({ timeoutMs: 150 });
     stubs.A.handle = hang;
     stubs.B.handle = hang;
     for (let i = 0; i < 3; i++) await check.check(inside, area);
@@ -117,6 +120,34 @@ describe("createAreaCheck", () => {
     };
     const decision = await makeCheck({ channels: [channelCount, broken] }).check(inside, area);
     expect(decision).toMatchObject({ result: "UNKNOWN", reason: "VOTER_ERROR", alert: "MONITORING_FAULT" });
+  });
+
+  it.each([
+    ["throws", () => {
+      throw new Error("db down");
+    }],
+    ["rejects", () => Promise.reject(new Error("db down"))],
+  ])("a record() that %s does not cost the decision or crash the worker", async (_name, record) => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      stubs.B.handle = answer("OUTSIDE");
+      const check = makeCheck({ timeoutMs: 150, record });
+      for (let i = 0; i < 3; i++) {
+        expect(await check.check(inside, area)).toEqual({ result: "INSIDE", votes: { A: "INSIDE", B: "OUTSIDE", C: "INSIDE" } });
+      }
+      expect(check.faults.isolated()).toEqual(new Set(["B"]));
+      clock += 30_000;
+      await check.check(inside, area);
+      await check.faults.recover();
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(errors).toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+      errors.mockRestore();
+    }
   });
 
   it("reads the checker URLs from CHECKER_A_URL, CHECKER_B_URL, CHECKER_C_URL, with compose defaults", async () => {

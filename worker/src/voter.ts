@@ -9,6 +9,8 @@ export type Channel = (votes: Votes) => Result | Promise<Result>;
 
 // CM-54 §2.
 export const VOTER_LATE_MS = 50;
+// F-5: a cycle may not wait longer for the voter.
+const VOTER_BUDGET_MS = 1000;
 
 export function channelCount(votes: Votes): Result {
   let inside = 0;
@@ -37,9 +39,8 @@ export async function selfCheckingVote(
   votes: Votes,
   {
     channels = [channelCount, channelPairs],
-    lateMs = VOTER_LATE_MS,
     now = () => performance.now(),
-  }: { channels?: readonly [Channel, Channel]; lateMs?: number; now?: () => number } = {},
+  }: { channels?: readonly [Channel, Channel]; now?: () => number } = {},
 ): Promise<Decision> {
   const runs = channels.map((channel) =>
     new Promise<unknown>((resolve) => resolve(channel(votes))).then(
@@ -47,17 +48,21 @@ export async function selfCheckingVote(
       () => ({ value: undefined, at: now() }),
     ),
   );
-  await Promise.race(runs);
   let timer: NodeJS.Timeout | undefined;
-  const both = await Promise.race([
-    Promise.all(runs),
-    new Promise<null>((resolve) => (timer = setTimeout(resolve, lateMs, null))),
-  ]);
-  clearTimeout(timer);
-  if (!both) return fault("VOTER_LATE");
-  const [one, two] = both as [{ value: unknown; at: number }, { value: unknown; at: number }];
-  if (!isResult(one.value) || !isResult(two.value)) return fault("VOTER_ERROR");
-  if (Math.abs(one.at - two.at) > lateMs) return fault("VOTER_LATE");
-  if (one.value !== two.value) return fault("VOTER_MISMATCH");
-  return one.value === "UNKNOWN" ? fault("NO_MAJORITY") : { result: one.value };
+  const expiry = (ms: number) => new Promise<null>((resolve) => (timer = setTimeout(resolve, ms, null)));
+  try {
+    const first = await Promise.race([...runs, expiry(VOTER_BUDGET_MS)]);
+    clearTimeout(timer);
+    if (!first) return fault("VOTER_LATE");
+    if (!isResult(first.value)) return fault("VOTER_ERROR");
+    const both = await Promise.race([Promise.all(runs), expiry(VOTER_LATE_MS)]);
+    if (!both) return fault("VOTER_LATE");
+    const [one, two] = both as [{ value: unknown; at: number }, { value: unknown; at: number }];
+    if (!isResult(one.value) || !isResult(two.value)) return fault("VOTER_ERROR");
+    if (Math.abs(one.at - two.at) > VOTER_LATE_MS) return fault("VOTER_LATE");
+    if (one.value !== two.value) return fault("VOTER_MISMATCH");
+    return one.value === "UNKNOWN" ? fault("NO_MAJORITY") : { result: one.value };
+  } finally {
+    clearTimeout(timer);
+  }
 }
