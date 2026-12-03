@@ -16,6 +16,7 @@ export async function workerDb() {
   const pool = new pg.Pool({ connectionString: db.url });
   return {
     pool,
+    url: db.url,
     close: async () => {
       await pool.end();
       await db.drop();
