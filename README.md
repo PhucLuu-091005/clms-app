@@ -1,6 +1,6 @@
 # CLMS — Children's Location Monitoring System
 
-Monorepo of the CLMS web app. Node >= 22 and Python 3 are required.
+Monorepo of the CLMS web app. Node >= 22.18 and Python 3 are required.
 
 ## Layout
 
