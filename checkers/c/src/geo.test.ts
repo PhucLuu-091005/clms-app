@@ -42,6 +42,31 @@ describe("checkQuad", () => {
   });
 });
 
+describe("checkQuad band at 60 N", () => {
+  const q: LatLon[] = [
+    { lat: 60.1699, lon: 24.9384 },
+    { lat: 60.1699, lon: 25.0288 },
+    { lat: 60.1789, lon: 25.0388 },
+    { lat: 60.1789, lon: 24.9484 },
+  ];
+  // Offset from the midpoint of the slanted east edge along its outward normal, in the local plane.
+  const outside = (m: number): LatLon => {
+    const [b, c] = [q[1]!, q[2]!];
+    const mid = { lat: (b.lat + c.lat) / 2, lon: (b.lon + c.lon) / 2 };
+    const k = Math.cos(mid.lat * (Math.PI / 180));
+    const [dx, dy] = [(c.lon - b.lon) * k, c.lat - b.lat];
+    const len = Math.hypot(dx, dy);
+    return { lat: mid.lat - (dx / len) * (m / M_PER_DEG), lon: mid.lon + ((dy / len) * (m / M_PER_DEG)) / k };
+  };
+  it.each([
+    [0.005, "INSIDE"],
+    [0.009, "INSIDE"],
+    [0.6, "OUTSIDE"],
+  ])("point %s m outside a slanted edge", (m, expected) => {
+    expect(checkQuad(outside(m), q)).toBe(expected);
+  });
+});
+
 describe("isDegenerateQuad", () => {
   it("accepts a normal quad", () => expect(isDegenerateQuad(quad)).toBe(false));
   it("flags a duplicate corner", () => expect(isDegenerateQuad([quad[0]!, quad[0]!, quad[2]!, quad[3]!])).toBe(true));

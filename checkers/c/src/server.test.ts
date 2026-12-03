@@ -61,6 +61,12 @@ describe("routes", () => {
   it("answers 404 for another path", async () => {
     expect((await (await start())("GET", "/nope")).status).toBe(404);
   });
+  it.each([
+    ["GET", "/check"],
+    ["POST", "/health"],
+  ])("answers 405 for %s %s", async (method, path) => {
+    expect((await (await start())(method, path)).status).toBe(405);
+  });
 });
 
 describe("validation", () => {
@@ -88,6 +94,20 @@ describe("validation", () => {
     const res = await (await start())("POST", "/check", body);
     expect(res.status).toBe(400);
     expect(res.body).toEqual({ error: "BAD_REQUEST", reason: expect.any(String) });
+  });
+
+  it.each([
+    [0.02, 200],
+    [0.005, 400],
+  ])("a corner %s m off the line of two others answers %s", async (offsetM, status) => {
+    const corners = [
+      { lat: 10.7721, lon: 106.6602 },
+      { lat: 10.7721 + offsetM / 111194.93, lon: 106.6615 },
+      { lat: 10.7721, lon: 106.6629 },
+      { lat: 10.7739, lon: 106.6615 },
+    ];
+    const res = await (await start())("POST", "/check", JSON.stringify({ ...valid, area: { kind: "quad", corners } }));
+    expect(res.status).toBe(status);
   });
 
   it("ignores extra properties", async () => {

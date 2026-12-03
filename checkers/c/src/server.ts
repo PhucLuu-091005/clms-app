@@ -42,8 +42,10 @@ export function createChecker(): http.Server {
     const send = (status: number, body: unknown) =>
       res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     const path = (req.url ?? "").split("?")[0];
-    if (req.method === "GET" && path === "/health") return send(200, { status: "ok" });
-    if (req.method !== "POST" || path !== "/check") return send(404, { error: "NOT_FOUND" });
+    const allowed = path === "/health" ? "GET" : path === "/check" ? "POST" : undefined;
+    if (!allowed) return send(404, { error: "NOT_FOUND" });
+    if (req.method !== allowed) return res.setHeader("allow", allowed), send(405, { error: "METHOD_NOT_ALLOWED" });
+    if (path === "/health") return send(200, { status: "ok" });
 
     const chunks: Buffer[] = [];
     let size = 0;
