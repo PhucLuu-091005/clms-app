@@ -13,10 +13,12 @@ function json(status: number, body?: unknown) {
 }
 
 let session: boolean;
+let children: Array<{ id: string; name: string; device_external_id: string | null }>;
 let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   session = false;
+  children = [];
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     const body = init?.body ? JSON.parse(String(init.body)) : {};
     if (url === "/api/auth/me") return session ? json(200, PARENT) : json(401, { code: "UNAUTHORIZED", message: "x" });
@@ -33,6 +35,20 @@ beforeEach(() => {
     if (url === "/api/auth/logout") {
       session = false;
       return json(204);
+    }
+    if (url === "/api/children") {
+      if (init?.method !== "POST") return json(200, children);
+      const child = { id: `c${children.length + 1}`, name: body.name, device_external_id: null };
+      children.push(child);
+      return json(201, child);
+    }
+    const device = /^\/api\/children\/(\w+)\/device$/.exec(url);
+    if (device && init?.method === "PUT") {
+      if (body.external_id === "taken") return json(409, { code: "CONFLICT", message: "x" });
+      if (body.external_id === "bad id") return json(400, { code: "VALIDATION", message: "x" });
+      const child = children.find((c) => c.id === device[1])!;
+      child.device_external_id = body.external_id;
+      return json(200, child);
     }
     return json(500, { code: "INTERNAL", message: "x" });
   });
@@ -245,5 +261,108 @@ describe("review round 1", () => {
     await user.click(screen.getByRole("button", { name: "Đăng ký" }));
     await screen.findByRole("alert");
     expect(document.activeElement).toBe(screen.getByLabelText("Email"));
+  });
+});
+
+describe("children and devices", () => {
+  const openDashboard = () => {
+    session = true;
+    open("/dashboard");
+    return userEvent.setup();
+  };
+
+  it("lists the children with their device or a hint", async () => {
+    children = [
+      { id: "c1", name: "Child A", device_external_id: "phone-child-a" },
+      { id: "c2", name: "Bé Bình", device_external_id: null },
+    ];
+    openDashboard();
+    const items = await screen.findAllByRole("listitem");
+    expect(items[0]!.textContent).toContain("Child A");
+    expect(items[0]!.textContent).toContain("phone-child-a");
+    expect(items[1]!.textContent).toContain("Bé Bình");
+    expect(items[1]!.textContent).toContain("Chưa gắn thiết bị");
+  });
+
+  it("adds a child and shows it without a reload", async () => {
+    const user = openDashboard();
+    await user.type(await screen.findByLabelText("Tên của bé"), "Bé An");
+    await user.click(screen.getByRole("button", { name: "Thêm con" }));
+    expect((await screen.findByRole("listitem")).textContent).toContain("Bé An");
+    expect((screen.getByLabelText("Tên của bé") as HTMLInputElement).value).toBe("");
+    expect(JSON.parse(String(fetchMock.mock.calls.find(([, i]) => i?.method === "POST" && i.body)?.[1].body))).toEqual({
+      name: "Bé An",
+    });
+  });
+
+  it("links a device to a child", async () => {
+    children = [{ id: "c1", name: "Bé An", device_external_id: null }];
+    const user = openDashboard();
+    await user.type(await screen.findByLabelText("Mã thiết bị của Bé An"), "dev-1");
+    await user.click(screen.getByRole("button", { name: "Gắn thiết bị cho Bé An" }));
+    await waitFor(() => expect(screen.getByRole("listitem").textContent).toContain("dev-1"));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows a Vietnamese message on a 409", async () => {
+    children = [{ id: "c1", name: "Bé An", device_external_id: null }];
+    const user = openDashboard();
+    await user.type(await screen.findByLabelText("Mã thiết bị của Bé An"), "taken");
+    await user.click(screen.getByRole("button", { name: "Gắn thiết bị cho Bé An" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Thiết bị này đã được gắn cho bé khác");
+    expect(screen.getByRole("listitem").textContent).toContain("Chưa gắn thiết bị");
+  });
+
+  it("shows a Vietnamese message on a 400 and hides the server text", async () => {
+    children = [{ id: "c1", name: "Bé An", device_external_id: null }];
+    const user = openDashboard();
+    await user.type(await screen.findByLabelText("Mã thiết bị của Bé An"), "bad id");
+    await user.click(screen.getByRole("button", { name: "Gắn thiết bị cho Bé An" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("1 đến 64 ký tự");
+  });
+
+  it("shows the outage message when linking or adding fails", async () => {
+    children = [{ id: "c1", name: "Bé An", device_external_id: null }];
+    const user = openDashboard();
+    await user.type(await screen.findByLabelText("Mã thiết bị của Bé An"), "dev-1");
+    fetchMock.mockRejectedValueOnce(new TypeError("down"));
+    await user.click(screen.getByRole("button", { name: "Gắn thiết bị cho Bé An" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Hệ thống tạm gián đoạn, thử lại sau");
+    await user.type(screen.getByLabelText("Tên của bé"), "Bé Bình");
+    fetchMock.mockImplementationOnce(async () => json(503, { code: "DEGRADED", message: "x" }));
+    await user.click(screen.getByRole("button", { name: "Thêm con" }));
+    await waitFor(() =>
+      expect(document.getElementById("child-name-error")?.textContent).toBe("Hệ thống tạm gián đoạn, thử lại sau"),
+    );
+    expect(screen.getByLabelText("Tên của bé").getAttribute("aria-describedby")).toBe("child-name-error");
+  });
+
+  it("reloads the list after an add when the first load failed", async () => {
+    children = [{ id: "c1", name: "Child A", device_external_id: null }];
+    session = true;
+    fetchMock.mockImplementationOnce(async () => json(200, PARENT));
+    fetchMock.mockImplementationOnce(async () => json(503, { code: "DEGRADED", message: "x" }));
+    open("/dashboard");
+    await screen.findByRole("alert");
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Tên của bé"), "Bé An");
+    await user.click(screen.getByRole("button", { name: "Thêm con" }));
+    await waitFor(() => expect(screen.getAllByRole("listitem").length).toBe(2));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows the outage message when the list cannot load", async () => {
+    session = true;
+    fetchMock.mockImplementationOnce(async () => json(200, PARENT));
+    fetchMock.mockImplementationOnce(async () => json(503, { code: "DEGRADED", message: "x" }));
+    open("/dashboard");
+    expect((await screen.findByRole("alert")).textContent).toBe("Hệ thống tạm gián đoạn, thử lại sau");
+  });
+
+  it("sends nothing for an empty name", async () => {
+    const user = openDashboard();
+    await user.click(await screen.findByRole("button", { name: "Thêm con" }));
+    expect(fetchMock.mock.calls.some(([, i]) => i?.method === "POST" && i.body)).toBe(false);
+    expect(screen.getByLabelText("Tên của bé").getAttribute("aria-invalid")).toBe("true");
   });
 });
