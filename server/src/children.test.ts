@@ -69,7 +69,10 @@ describe.skipIf(!testDatabaseUrl)("children API", () => {
     it("ignores an id sent by the client", async () => {
       const id = "11111111-1111-4111-8111-111111111111";
       const res = await call("POST", "/children", cookieA, { name: "X", id });
-      expect(((await res.json()) as { id: string }).id).not.toBe(id);
+      expect(res.status).toBe(201);
+      const { id: made } = (await res.json()) as { id: string };
+      expect(made).toMatch(V4);
+      expect(made).not.toBe(id);
     });
   });
 
@@ -151,6 +154,8 @@ describe.skipIf(!testDatabaseUrl)("children API", () => {
       [{ name: "   " }],
       [{ name: 5 }],
       [{ name: "a".repeat(101) }],
+      [{ name: "a\u0000b" }],
+      [{ name: "a\nb" }],
     ])("rejects the child body %j", async (body) => {
       const res = await call("POST", "/children", cookieA, body);
       expect(res.status).toBe(400);
@@ -175,7 +180,16 @@ describe.skipIf(!testDatabaseUrl)("children API", () => {
       const child = await addChild(cookieA, "Edge");
       const res = await link(cookieA, child.id, ` ${"A.b_-".repeat(10)}abcd `);
       expect(res.status).toBe(200);
-      expect(((await res.json()) as { device_external_id: string }).device_external_id).toBe("A.b_-".repeat(10) + "abcd");
+      expect(((await res.json()) as { device_external_id: string }).device_external_id).toBe("a.b_-".repeat(10) + "abcd");
+    });
+
+    it("treats device ids as case-insensitive", async () => {
+      const first = await addChild(cookieA, "Case1");
+      const second = await addChild(cookieB, "Case2");
+      const res = await link(cookieA, first.id, "Dev-Case");
+      expect(((await res.json()) as { device_external_id: string }).device_external_id).toBe("dev-case");
+      expect((await link(cookieB, second.id, "dev-case")).status).toBe(409);
+      expect((await link(cookieB, second.id, "DEV-CASE")).status).toBe(409);
     });
 
     it("checks ownership before validation", async () => {

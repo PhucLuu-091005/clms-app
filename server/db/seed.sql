@@ -15,4 +15,5 @@ ON CONFLICT DO NOTHING;
 INSERT INTO devices (id, child_id, external_id, export_file) VALUES
   ('00000000-0000-4000-8000-0000000000a3', '00000000-0000-4000-8000-0000000000a2', 'phone-child-a', 'data/exports/child-a-synthetic.csv'),
   ('00000000-0000-4000-8000-0000000000b3', '00000000-0000-4000-8000-0000000000b2', 'phone-child-b', 'data/exports/child-b-synthetic.csv')
-ON CONFLICT DO NOTHING;
+-- A replaced device clears export_file; relinking the demo device and re-seeding restores the mapping.
+ON CONFLICT (id) DO UPDATE SET export_file = EXCLUDED.export_file WHERE devices.external_id = EXCLUDED.external_id;
