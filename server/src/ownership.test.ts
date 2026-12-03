@@ -79,9 +79,9 @@ describe.skipIf(!testDatabaseUrl)("AC1: ownership check and audit log", () => {
     expect(rows[0]).toMatchObject({ child_id: childB, detail: { method: "PUT", path: `/children/${childB}/device` } });
   });
 
-  it("uses the client address behind one proxy", async () => {
-    const rows = await auditRows();
-    expect(rows.at(-1).ip).toBe("203.0.113.7");
+  it("stores the single-hop X-Forwarded-For value as the client address", async () => {
+    await asA("GET", `/children/${childB}`);
+    expect((await auditRows()).at(-1).ip).toBe("203.0.113.7");
   });
 
   it("logs an invalid id with a NULL child_id and the raw id in detail", async () => {
@@ -93,6 +93,30 @@ describe.skipIf(!testDatabaseUrl)("AC1: ownership check and audit log", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({ child_id: null, detail: { raw_child_id: "abc" } });
     expect(rows[1]!.detail.raw_child_id).toBe("x".repeat(64));
+  });
+
+  it.each([
+    ["%00", ""],
+    [`${"x".repeat(63)}%F0%9F%98%80`, `${"x".repeat(63)}`],
+  ])("cleans the raw id %s before the insert", async (raw, stored) => {
+    const before = (await auditRows()).length;
+    expect((await asA("GET", `/children/${raw}`)).status).toBe(404);
+    const rows = (await auditRows()).slice(before);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].detail.raw_child_id.replace(/\uFFFD/g, "")).toBe(stored);
+  });
+
+  it("answers 500 when the audit insert fails", async () => {
+    const broken = {
+      query: (text: string, ...rest: unknown[]) =>
+        text.includes("audit_log") ? Promise.reject(new Error("audit down")) : (pool.query as (...a: unknown[]) => Promise<unknown>)(text, ...rest),
+    } as unknown as pg.Pool;
+    const s = await new Promise<import("node:http").Server>((resolve) => {
+      const srv = createApp(broken, SECRET).listen(0, "127.0.0.1", () => resolve(srv));
+    });
+    const res = await fetch(`http://127.0.0.1:${(s.address() as AddressInfo).port}/children/${childB}`, { headers: { cookie: cookieA } });
+    s.close();
+    expect(res.status).toBe(500);
   });
 
   it("logs a well-formed id that does not exist", async () => {

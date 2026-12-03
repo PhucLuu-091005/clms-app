@@ -14,11 +14,12 @@ export async function ownedChild(pool: pg.Pool, parentId: string, childId: strin
     if (rows[0]) return rows[0];
   }
   // A malformed id cannot go into the uuid column, so its raw text goes into detail.
+  // jsonb rejects NUL and lone surrogates, and a failed insert would leave the denial unlogged.
   await pool.query("INSERT INTO audit_log (parent_id, action, child_id, ip, detail) VALUES ($1, 'child.access_denied', $2, $3, $4)", [
     parentId,
     valid ? childId : null,
     ip,
-    valid ? detail : { ...detail, raw_child_id: childId.slice(0, 64) },
+    valid ? detail : { ...detail, raw_child_id: childId.replaceAll("\u0000", "").slice(0, 64).toWellFormed() },
   ]);
   return null;
 }
