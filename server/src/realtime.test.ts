@@ -1,4 +1,5 @@
 import type { AddressInfo } from "node:net";
+import jwt from "jsonwebtoken";
 import pg from "pg";
 import { io as connect, type Socket } from "socket.io-client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -105,5 +106,12 @@ describe.skipIf(!testDatabaseUrl)("AC2: Socket.IO rooms follow ownership", () =>
     realtime.emitToChild(id, "child:status", { child_id: id } as never);
     await settle();
     expect(got).toEqual([{ child_id: id }]);
+  });
+
+  it("disconnects a socket when its session token expires", async () => {
+    const token = jwt.sign({ sub: "00000000-0000-4000-8000-0000000000a1" }, SECRET, { algorithm: "HS256", expiresIn: 1 });
+    const a = await open(`clms_session=${token}`);
+    const gone = new Promise((resolve) => a.on("disconnect", resolve));
+    await expect(Promise.race([gone, new Promise((r) => setTimeout(() => r("still open"), 2500))])).resolves.toBe("io server disconnect");
   });
 });

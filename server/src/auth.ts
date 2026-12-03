@@ -67,25 +67,26 @@ export function publicAuthRoutes(pool: pg.Pool, secret: string): express.Router 
   return router;
 }
 
-export function sessionParentId(cookieHeader: string | undefined, secret: string): string | undefined {
+export function readSession(cookieHeader: string | undefined, secret: string): { parentId: string; exp: number } | undefined {
   const token = cookieHeader
     ?.split(/;\s*/)
     .find((c) => c.startsWith(`${COOKIE}=`))
     ?.slice(COOKIE.length + 1);
-  let sub: unknown;
+  let claims: jwt.JwtPayload;
   try {
-    sub = (jwt.verify(token ?? "", secret, { algorithms: ["HS256"] }) as jwt.JwtPayload).sub;
+    claims = jwt.verify(token ?? "", secret, { algorithms: ["HS256"] }) as jwt.JwtPayload;
   } catch {
     return undefined;
   }
-  return typeof sub === "string" && UUID.test(sub) ? sub : undefined;
+  const { sub, exp } = claims;
+  return typeof sub === "string" && UUID.test(sub) && typeof exp === "number" ? { parentId: sub, exp } : undefined;
 }
 
 export function requireAuth(secret: string): express.RequestHandler {
   return (req, res, next) => {
-    const parentId = sessionParentId(req.headers.cookie, secret);
-    if (!parentId) return fail(res, 401, "UNAUTHORIZED", "Log in first");
-    res.locals.parentId = parentId;
+    const session = readSession(req.headers.cookie, secret);
+    if (!session) return fail(res, 401, "UNAUTHORIZED", "Log in first");
+    res.locals.parentId = session.parentId;
     next();
   };
 }
