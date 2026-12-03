@@ -1,5 +1,5 @@
 // Hand-written from docs/openapi.yaml. contract.test.ts fails when a name drifts.
-export type ErrorCode = "VALIDATION" | "UNAUTHORIZED" | "NOT_FOUND" | "CONFLICT" | "RATE_LIMITED" | "DEGRADED";
+export type ErrorCode = "VALIDATION" | "UNAUTHORIZED" | "NOT_FOUND" | "CONFLICT" | "RATE_LIMITED" | "DEGRADED" | "INTERNAL";
 export interface ApiError {
   code: ErrorCode;
   message: string;
