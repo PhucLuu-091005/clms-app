@@ -101,13 +101,18 @@ export function createMonitor({ pool, workerId, areaCheck, fetchFix, now = Date.
     const latencyMs = performance.now() - start;
     const client = await pool.connect();
     // A checked-out client has no pool listener; an unheard 'error' on a lost connection would kill the worker.
-    client.on("error", (err) => console.error("decision client:", err.message));
+    // Removed before release: the pool reuses the client, so a kept listener would pile up every cycle.
+    const onError = (err: Error) => console.error("decision client:", err.message);
+    client.on("error", onError);
+    let failure: Error | undefined;
     try {
       await writeDecision(client, { ...verdict, childId: w.child_id, sessionId: w.session_id, areaId: w.area_id, workerId, token, latencyMs });
-      client.release();
     } catch (err) {
-      client.release(err as Error);
+      failure = err as Error;
       throw err;
+    } finally {
+      client.off("error", onError);
+      client.release(failure);
     }
   }
 
