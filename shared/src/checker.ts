@@ -1,8 +1,8 @@
 // Hand-written from docs/checker-openapi.yaml. Checkers never import this file (FT-4); the splitter does.
 export interface CheckPoint { lat: number; lon: number }
-export type CheckArea =
-  | { kind: "circle"; center: CheckPoint; radius_m: number }
-  | { kind: "quad"; corners: [CheckPoint, CheckPoint, CheckPoint, CheckPoint] };
+export interface CheckCircle { kind: "circle"; center: CheckPoint; radius_m: number }
+export interface CheckQuad { kind: "quad"; corners: [CheckPoint, CheckPoint, CheckPoint, CheckPoint] }
+export type CheckArea = CheckCircle | CheckQuad;
 export type CheckResult = "INSIDE" | "OUTSIDE";
 export interface CheckRequest {
   request_id: string;

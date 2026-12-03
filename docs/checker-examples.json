@@ -1,0 +1,479 @@
+[
+  {
+    "id": "clear-01",
+    "kind_of_case": "clear",
+    "point": {
+      "lat": 10.7721,
+      "lon": 106.6602
+    },
+    "area": {
+      "kind": "circle",
+      "center": {
+        "lat": 10.7721,
+        "lon": 106.6602
+      },
+      "radius_m": 10
+    },
+    "expected": "INSIDE",
+    "why": "Point at the centre of the smallest circle."
+  },
+  {
+    "id": "clear-02",
+    "kind_of_case": "clear",
+    "point": {
+      "lat": 10.7723698,
+      "lon": 106.6602
+    },
+    "area": {
+      "kind": "circle",
+      "center": {
+        "lat": 10.7721,
+        "lon": 106.6602
+      },
+      "radius_m": 10
+    },
+    "expected": "OUTSIDE",
+    "why": "30 m north of a 10 m circle."
+  },
+  {
+    "id": "clear-03",
+    "kind_of_case": "clear",
+    "point": {
+      "lat": 10.7721,
+      "lon": 106.66157318
+    },
+    "area": {
+      "kind": "circle",
+      "center": {
+        "lat": 10.7721,
+        "lon": 106.6602
+      },
+      "radius_m": 300
+    },
+    "expected": "INSIDE",
+    "why": "150 m east of a 300 m circle centre."
+  },
+  {
+    "id": "clear-04",
+    "kind_of_case": "clear",
+    "point": {
+      "lat": 10.7676034,
+      "lon": 106.6602
+    },
+    "area": {
+      "kind": "circle",
+      "center": {
+        "lat": 10.7721,
+        "lon": 106.6602
+      },
+      "radius_m": 300
+    },
+    "expected": "OUTSIDE",
+    "why": "500 m south of a 300 m circle centre."
+  },
+  {
+    "id": "clear-05",
+    "kind_of_case": "clear",
+    "point": {
+      "lat": 10.79098573,
+      "lon": 106.67942449
+    },
+    "area": {
+      "kind": "circle",
+      "center": {
+        "lat": 10.7721,
+        "lon": 106.6602
+      },
+      "radius_m": 5000
+    },
+    "expected": "INSIDE",
+    "why": "About 2970 m north-east inside the largest circle."
+  },
+  {
+    "id": "clear-06",
+    "kind_of_case": "clear",
+    "point": {
+      "lat": 10.7721,
+      "lon": 106.60527287
+    },
+    "area": {
+      "kind": "circle",
+      "center": {
+        "lat": 10.7721,
+        "lon": 106.6602
+      },
+      "radius_m": 5000
+    },
+    "expected": "OUTSIDE",
+    "why": "6000 m west of the largest circle centre."
+  },
+  {
+    "id": "clear-07",
+    "kind_of_case": "clear",
+    "point": {
+      "lat": 60.1699,
+      "lon": 24.94201587
+    },
+    "area": {
+      "kind": "circle",
+      "center": {
+        "lat": 60.1699,
+        "lon": 24.9384
+      },
+      "radius_m": 500
+    },
+    "expected": "INSIDE",
+    "why": "Latitude 60 N: 200 m east needs the cos(lat) scale of longitude."
+  },
+  {
+    "id": "clear-08",
+    "kind_of_case": "clear",
+    "point": {
+      "lat": -33.45249728,
+      "lon": -70.6693
+    },
+    "area": {
+      "kind": "circle",
+      "center": {
+        "lat": -33.4489,
+        "lon": -70.6693
+      },
+      "radius_m": 200
+    },
+    "expected": "OUTSIDE",
+    "why": "Southern and western hemisphere: 400 m south of a 200 m circle."
+  },
+  {
+    "id": "clear-09",
+    "kind_of_case": "clear",
+    "point": {
+      "lat": 10.77299932,
+      "lon": 106.66180204
+    },
+    "area": {
+      "kind": "quad",
+      "corners": [
+        {
+          "lat": 10.7721,
+          "lon": 106.6602
+        },
+        {
+          "lat": 10.7721,
+          "lon": 106.66294636
+        },
+        {
+          "lat": 10.77389864,
+          "lon": 106.66340408
+        },
+        {
+          "lat": 10.77389864,
+          "lon": 106.66065773
+        }
+      ]
+    },
+    "expected": "INSIDE",
+    "why": "Centre of a convex quad."
+  },
+  {
+    "id": "clear-10",
+    "kind_of_case": "clear",
+    "point": {
+      "lat": 10.77479796,
+      "lon": 106.66180204
+    },
+    "area": {
+      "kind": "quad",
+      "corners": [
+        {
+          "lat": 10.7721,
+          "lon": 106.6602
+        },
+        {
+          "lat": 10.7721,
+          "lon": 106.66294636
+        },
+        {
+          "lat": 10.77389864,
+          "lon": 106.66340408
+        },
+        {
+          "lat": 10.77389864,
+          "lon": 106.66065773
+        }
+      ]
+    },
+    "expected": "OUTSIDE",
+    "why": "100 m north of the north edge of a convex quad."
+  },
+  {
+    "id": "clear-11",
+    "kind_of_case": "clear",
+    "point": {
+      "lat": 10.77344898,
+      "lon": 106.66139009
+    },
+    "area": {
+      "kind": "quad",
+      "corners": [
+        {
+          "lat": 10.7721,
+          "lon": 106.6602
+        },
+        {
+          "lat": 10.7721,
+          "lon": 106.66294636
+        },
+        {
+          "lat": 10.77299932,
+          "lon": 106.66157318
+        },
+        {
+          "lat": 10.77479796,
+          "lon": 106.6602
+        }
+      ]
+    },
+    "expected": "OUTSIDE",
+    "why": "Concave quad: point in the notch, inside the convex hull but outside the quad."
+  },
+  {
+    "id": "clear-12",
+    "kind_of_case": "clear",
+    "point": {
+      "lat": 10.77344898,
+      "lon": 106.66065773
+    },
+    "area": {
+      "kind": "quad",
+      "corners": [
+        {
+          "lat": 10.77479796,
+          "lon": 106.6602
+        },
+        {
+          "lat": 10.77299932,
+          "lon": 106.66157318
+        },
+        {
+          "lat": 10.7721,
+          "lon": 106.66294636
+        },
+        {
+          "lat": 10.7721,
+          "lon": 106.6602
+        }
+      ]
+    },
+    "expected": "INSIDE",
+    "why": "Clockwise concave quad: point inside the body."
+  },
+  {
+    "id": "near-01",
+    "kind_of_case": "near",
+    "point": {
+      "lat": 60.20167402,
+      "lon": 25.00236923
+    },
+    "area": {
+      "kind": "circle",
+      "center": {
+        "lat": 60.1699,
+        "lon": 24.9384
+      },
+      "radius_m": 5000
+    },
+    "expected": "INSIDE",
+    "why": "5000 m circle at 60 N: 1 m inside at bearing 45. A planar check with cos(centre latitude) answers OUTSIDE."
+  },
+  {
+    "id": "near-02",
+    "kind_of_case": "near",
+    "point": {
+      "lat": 10.77480695,
+      "lon": 106.6602
+    },
+    "area": {
+      "kind": "circle",
+      "center": {
+        "lat": 10.7721,
+        "lon": 106.6602
+      },
+      "radius_m": 300
+    },
+    "expected": "OUTSIDE",
+    "why": "1 m outside a 300 m circle."
+  },
+  {
+    "id": "near-03",
+    "kind_of_case": "near",
+    "point": {
+      "lat": 10.77300259,
+      "lon": 106.6631619
+    },
+    "area": {
+      "kind": "quad",
+      "corners": [
+        {
+          "lat": 10.7721,
+          "lon": 106.6602
+        },
+        {
+          "lat": 10.7721,
+          "lon": 106.66294636
+        },
+        {
+          "lat": 10.77389864,
+          "lon": 106.66340408
+        },
+        {
+          "lat": 10.77389864,
+          "lon": 106.66065773
+        }
+      ]
+    },
+    "expected": "INSIDE",
+    "why": "1.5 m inside the slanted east edge of a quad."
+  },
+  {
+    "id": "near-04",
+    "kind_of_case": "near",
+    "point": {
+      "lat": 60.1788995,
+      "lon": 24.98359836
+    },
+    "area": {
+      "kind": "quad",
+      "corners": [
+        {
+          "lat": 60.1699,
+          "lon": 24.96551902
+        },
+        {
+          "lat": 60.1699,
+          "lon": 25.0016777
+        },
+        {
+          "lat": 60.1788932,
+          "lon": 25.02879672
+        },
+        {
+          "lat": 60.1788932,
+          "lon": 24.9384
+        }
+      ]
+    },
+    "expected": "OUTSIDE",
+    "why": "Quad with a 5000 m north edge at 60 N: 0.7 m north of the edge midpoint. A great-circle edge answers INSIDE."
+  },
+  {
+    "id": "boundary-01",
+    "kind_of_case": "boundary",
+    "point": {
+      "lat": 10.77479796,
+      "lon": 106.6602
+    },
+    "area": {
+      "kind": "circle",
+      "center": {
+        "lat": 10.7721,
+        "lon": 106.6602
+      },
+      "radius_m": 300
+    },
+    "expected": "INSIDE",
+    "why": "Exactly 300 m north of the centre along the meridian: distance equals radius."
+  },
+  {
+    "id": "boundary-02",
+    "kind_of_case": "boundary",
+    "point": {
+      "lat": 10.77389864,
+      "lon": 106.66340408
+    },
+    "area": {
+      "kind": "quad",
+      "corners": [
+        {
+          "lat": 10.7721,
+          "lon": 106.6602
+        },
+        {
+          "lat": 10.7721,
+          "lon": 106.66294636
+        },
+        {
+          "lat": 10.77389864,
+          "lon": 106.66340408
+        },
+        {
+          "lat": 10.77389864,
+          "lon": 106.66065773
+        }
+      ]
+    },
+    "expected": "INSIDE",
+    "why": "Point on a quad vertex."
+  },
+  {
+    "id": "boundary-03",
+    "kind_of_case": "boundary",
+    "point": {
+      "lat": 10.77299932,
+      "lon": 106.66317522
+    },
+    "area": {
+      "kind": "quad",
+      "corners": [
+        {
+          "lat": 10.7721,
+          "lon": 106.6602
+        },
+        {
+          "lat": 10.7721,
+          "lon": 106.66294636
+        },
+        {
+          "lat": 10.77389864,
+          "lon": 106.66340408
+        },
+        {
+          "lat": 10.77389864,
+          "lon": 106.66065773
+        }
+      ]
+    },
+    "expected": "INSIDE",
+    "why": "Midpoint of a slanted quad edge."
+  },
+  {
+    "id": "boundary-04",
+    "kind_of_case": "boundary",
+    "point": {
+      "lat": 10.77389864,
+      "lon": 106.66157318
+    },
+    "area": {
+      "kind": "quad",
+      "corners": [
+        {
+          "lat": 10.7721,
+          "lon": 106.6602
+        },
+        {
+          "lat": 10.7721,
+          "lon": 106.66294636
+        },
+        {
+          "lat": 10.77389864,
+          "lon": 106.66294636
+        },
+        {
+          "lat": 10.77389864,
+          "lon": 106.6602
+        }
+      ]
+    },
+    "expected": "INSIDE",
+    "why": "Axis-aligned quad: point on the shared latitude line of the two north corners."
+  }
+]
