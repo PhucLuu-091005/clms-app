@@ -205,6 +205,14 @@ describe("docs/checker-openapi.yaml", () => {
     expect(schemas.CheckResult.enum).toEqual(["INSIDE", "OUTSIDE"]);
   });
 
+  it("maps each CheckArea kind to its schema", async () => {
+    const { schemas } = (await load("docs/checker-openapi.yaml")).components;
+    expect(schemas.CheckArea.discriminator).toEqual({
+      propertyName: "kind",
+      mapping: { circle: "#/components/schemas/CircleArea", quad: "#/components/schemas/QuadArea" },
+    });
+  });
+
   it("does not reference another file", () => {
     const refs = [...readFileSync(path("docs/checker-openapi.yaml"), "utf8").matchAll(/\$ref:\s*["']?([^"'\s]+)/g)];
     expect(refs.filter((m) => !m[1]?.startsWith("#"))).toEqual([]);

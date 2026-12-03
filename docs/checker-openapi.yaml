@@ -43,24 +43,32 @@ components:
       properties:
         lat: { type: number, minimum: -90, maximum: 90 }
         lon: { type: number, minimum: -180, maximum: 180 }
+    CircleArea:
+      type: object
+      required: [kind, center, radius_m]
+      properties:
+        kind: { type: string, enum: [circle] }
+        center: { $ref: "#/components/schemas/CheckPoint" }
+        radius_m: { type: number, minimum: 10, maximum: 5000 }
+    QuadArea:
+      type: object
+      required: [kind, corners]
+      properties:
+        kind: { type: string, enum: [quad] }
+        corners:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items: { $ref: "#/components/schemas/CheckPoint" }
     CheckArea:
       oneOf:
-        - type: object
-          required: [kind, center, radius_m]
-          properties:
-            kind: { type: string, enum: [circle] }
-            center: { $ref: "#/components/schemas/CheckPoint" }
-            radius_m: { type: number, minimum: 10, maximum: 5000 }
-        - type: object
-          required: [kind, corners]
-          properties:
-            kind: { type: string, enum: [quad] }
-            corners:
-              type: array
-              minItems: 4
-              maxItems: 4
-              items: { $ref: "#/components/schemas/CheckPoint" }
-      discriminator: { propertyName: kind }
+        - $ref: "#/components/schemas/CircleArea"
+        - $ref: "#/components/schemas/QuadArea"
+      discriminator:
+        propertyName: kind
+        mapping:
+          circle: "#/components/schemas/CircleArea"
+          quad: "#/components/schemas/QuadArea"
       example: { kind: circle, center: { lat: 10.7721, lon: 106.6602 }, radius_m: 200 }
     CheckResult:
       type: string
