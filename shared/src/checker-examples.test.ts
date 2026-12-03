@@ -86,4 +86,31 @@ describe("docs/checker-examples.json", () => {
       if (e.kind_of_case === "boundary") expect(distance, `${e.id} boundary`).toBeLessThanOrEqual(0.01);
     }
   });
+
+  it("covers a clockwise quad, a 5 km quad edge and a 5 km circle at high latitude", () => {
+    const signedArea = (c: CheckPoint[]) => c.reduce((sum, a, i) => sum + (a.lon * c[(i + 1) % 4]!.lat - c[(i + 1) % 4]!.lon * a.lat), 0);
+    const quads = examples.flatMap((e) => (e.area.kind === "quad" ? [e.area.corners] : []));
+    expect(quads.some((c) => signedArea(c) < 0)).toBe(true);
+    const longestSide = (c: CheckPoint[]) => Math.max(...c.map((a, i) => haversine(a, c[(i + 1) % 4]!)));
+    expect(quads.some((c) => c[0]!.lat > 60 && longestSide(c) > 4900)).toBe(true);
+    expect(examples.some((e) => e.area.kind === "circle" && e.area.radius_m === 5000 && e.area.center.lat > 60 && e.kind_of_case === "near")).toBe(true);
+  });
+
+  it("lists every example id, point and expected value in docs/checker-spec.md", () => {
+    const rows = readFileSync(path("docs/checker-spec.md"), "utf8").split("\n");
+    for (const e of examples) {
+      const row = rows.find((r) => r.startsWith(`| ${e.id} |`));
+      expect(row, e.id).toBeDefined();
+      expect(row, e.id).toContain(`| ${e.point.lat}, ${e.point.lon} | ${e.expected} |`);
+    }
+  });
+
+  it("accepts spec_version 1 only", async () => {
+    const api = (await SwaggerParser.dereference(path("docs/checker-openapi.yaml"))) as unknown as {
+      components: { schemas: Record<string, { properties: { spec_version: object } }> };
+    };
+    for (const name of ["CheckRequest", "CheckResponse"]) {
+      expect(api.components.schemas[name]!.properties.spec_version, name).toMatchObject({ enum: [1] });
+    }
+  });
 });

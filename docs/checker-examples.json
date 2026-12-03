@@ -247,43 +247,43 @@
       "kind": "quad",
       "corners": [
         {
-          "lat": 10.7721,
+          "lat": 10.77479796,
           "lon": 106.6602
-        },
-        {
-          "lat": 10.7721,
-          "lon": 106.66294636
         },
         {
           "lat": 10.77299932,
           "lon": 106.66157318
         },
         {
-          "lat": 10.77479796,
+          "lat": 10.7721,
+          "lon": 106.66294636
+        },
+        {
+          "lat": 10.7721,
           "lon": 106.6602
         }
       ]
     },
     "expected": "INSIDE",
-    "why": "Concave quad: point inside the body."
+    "why": "Clockwise concave quad: point inside the body."
   },
   {
     "id": "near-01",
     "kind_of_case": "near",
     "point": {
-      "lat": 10.77478897,
-      "lon": 106.6602
+      "lat": 60.20167402,
+      "lon": 25.00236923
     },
     "area": {
       "kind": "circle",
       "center": {
-        "lat": 10.7721,
-        "lon": 106.6602
+        "lat": 60.1699,
+        "lon": 24.9384
       },
-      "radius_m": 300
+      "radius_m": 5000
     },
     "expected": "INSIDE",
-    "why": "1 m inside a 300 m circle."
+    "why": "5000 m circle at 60 N: 1 m inside at bearing 45. A planar check with cos(centre latitude) answers OUTSIDE."
   },
   {
     "id": "near-02",
@@ -338,32 +338,32 @@
     "id": "near-04",
     "kind_of_case": "near",
     "point": {
-      "lat": 10.77299605,
-      "lon": 106.66318854
+      "lat": 60.1788995,
+      "lon": 24.98359836
     },
     "area": {
       "kind": "quad",
       "corners": [
         {
-          "lat": 10.7721,
-          "lon": 106.6602
+          "lat": 60.1699,
+          "lon": 24.96551902
         },
         {
-          "lat": 10.7721,
-          "lon": 106.66294636
+          "lat": 60.1699,
+          "lon": 25.0016777
         },
         {
-          "lat": 10.77389864,
-          "lon": 106.66340408
+          "lat": 60.1788932,
+          "lon": 25.02879672
         },
         {
-          "lat": 10.77389864,
-          "lon": 106.66065773
+          "lat": 60.1788932,
+          "lon": 24.9384
         }
       ]
     },
     "expected": "OUTSIDE",
-    "why": "1.5 m outside the slanted east edge of a quad."
+    "why": "Quad with a 5000 m north edge at 60 N: 0.7 m north of the edge midpoint. A great-circle edge answers INSIDE."
   },
   {
     "id": "boundary-01",
