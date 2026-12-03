@@ -23,7 +23,8 @@
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json && tsc -p client/tsconfig.json",
     "build": "npm run typecheck && npm run build -w @clms/client",
-    "db:migrate": "npm run db:migrate -w @clms/server"
+    "db:migrate": "npm run db:migrate -w @clms/server",
+    "db:seed": "npm run db:seed -w @clms/server"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
