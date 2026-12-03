@@ -22,8 +22,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (res.status === 204) return undefined as T;
   const body = await res.json().catch(() => undefined);
   if (!res.ok) {
-    // Login answers 401 for a wrong password, so only other calls mean an expired session.
-    if (res.status === 401 && !path.startsWith("/auth/login")) onUnauthorized();
+    // Login answers 401 for a wrong password and AuthProvider handles me() itself.
+    if (res.status === 401 && !path.startsWith("/auth/login") && path !== "/auth/me") onUnauthorized();
     throw new ApiFailure(res.status, body);
   }
   return body as T;
@@ -39,11 +39,12 @@ export const api = {
   logout: () => request<void>("/auth/logout", { method: "POST" }),
 };
 
+export const OUTAGE = "Hệ thống tạm gián đoạn, thử lại sau";
+
 export function messageFor(err: unknown): string {
   if (err instanceof ApiFailure) {
     if (err.status === 401) return "Email hoặc mật khẩu không đúng";
     if (err.status === 409) return "Email này đã được dùng";
-    if (err.status === 400 && err.body?.message) return err.body.message;
   }
-  return "Hệ thống tạm gián đoạn, thử lại sau";
+  return OUTAGE;
 }
