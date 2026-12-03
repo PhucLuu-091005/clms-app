@@ -9,9 +9,9 @@ Monorepo of the CLMS web app. Node >= 22.18 and Python 3 are required.
 | `client` | TypeScript, React, Vite | Web UI |
 | `server` | TypeScript, Node | HTTP and Socket.IO API |
 | `worker` | TypeScript, Node | Background jobs |
-| `checkers/a` | TypeScript | Independent checker A |
-| `checkers/b` | Python | Independent checker B |
-| `checkers/c` | TypeScript | Independent checker C |
+| `checkers/a` | TypeScript | Independent checker A, port 3301, `node checkers/a/src/server.ts` |
+| `checkers/b` | Python | Independent checker B, port 3302, `uvicorn checker_b_app:app --port 3302` from `checkers/b` |
+| `checkers/c` | TypeScript | Independent checker C, port 3303, `node checkers/c/src/server.ts` |
 | `gps-adapter` | TypeScript | Reads GPS data and feeds the server |
 | `gps-cloud` | TypeScript | Replays the recorded GPS files in `data/exports` over HTTP, with fault modes for tests |
 | `watchdog` | Python | Watches the system heartbeat |
