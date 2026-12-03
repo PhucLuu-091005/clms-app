@@ -35,3 +35,10 @@ test("gps-cloud publishes its port on 127.0.0.1 only", () => {
   assert.match(compose, /^\s+gps-cloud:\n/m);
   assert.match(compose, /ports: \["127\.0\.0\.1:\$\{GPS_CLOUD_PORT:-13200\}:3200"\]/);
 });
+
+// A demo without a GPS source gives only UNKNOWN, and a real export must be selectable from .env.
+test("gps-cloud restarts and reads GPS_CLOUD_DEVICES from .env", () => {
+  const service = read("docker-compose.yml").split(/^  gps-cloud:\n/m)[1].split(/\n\n/)[0];
+  assert.match(service, /restart: unless-stopped/);
+  assert.match(service, /GPS_CLOUD_DEVICES: "\$\{GPS_CLOUD_DEVICES:-phone-child-a=data\/exports\/child-a-synthetic\.csv,phone-child-b=data\/exports\/child-b-synthetic\.csv\}"/);
+});

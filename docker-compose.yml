@@ -42,7 +42,10 @@ services:
     build: { context: ., dockerfile: Dockerfile }
     working_dir: /app/gps-cloud
     command: ["node", "src/server.ts"]
+    environment:
+      GPS_CLOUD_DEVICES: "${GPS_CLOUD_DEVICES:-phone-child-a=data/exports/child-a-synthetic.csv,phone-child-b=data/exports/child-b-synthetic.csv}"
     ports: ["127.0.0.1:${GPS_CLOUD_PORT:-13200}:3200"]
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3200/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
       interval: 5s
