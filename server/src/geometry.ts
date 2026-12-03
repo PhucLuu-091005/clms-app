@@ -1,9 +1,7 @@
+import type { Point } from "../../shared/src/api.ts";
+
 // Same earth model and planes as docs/checker-spec.md, so the API accepts exactly the quads the checkers can judge.
 export const R = 6371008.8;
-export interface Point {
-  lat: number;
-  lon: number;
-}
 
 const rad = (deg: number) => (deg * Math.PI) / 180;
 const pairs = <T>(xs: T[]) => xs.flatMap((x, i) => xs.slice(i + 1).map((y) => [x, y] as const));
@@ -36,11 +34,21 @@ export function longestSpan(corners: Point[]): number {
   return Math.max(...pairs(corners).map(([p, q]) => planeDistance(p, q)));
 }
 
+function toPlane(corners: Point[]) {
+  const cos0 = Math.cos(rad(corners.reduce((s, c) => s + c.lat, 0) / corners.length));
+  return corners.map((c) => [R * rad(c.lon) * cos0, R * rad(c.lat)] as const);
+}
+
+// Shoelace formula; only meaningful for a simple polygon.
+export function quadArea(corners: Point[]): number {
+  const xy = toPlane(corners);
+  return Math.abs(xy.reduce((s, [x, y], i) => s + x * xy[(i + 1) % xy.length]![1] - xy[(i + 1) % xy.length]![0] * y, 0)) / 2;
+}
+
 // A corner within 1 cm of the line through two others (or of another corner) makes a zero-area triangle;
 // the checkers answer 400 for such a quad, so it must never be stored.
 export function isDegenerate(corners: Point[]): boolean {
-  const cos0 = Math.cos(rad(corners.reduce((s, c) => s + c.lat, 0) / corners.length));
-  const xy = corners.map((c) => [R * rad(c.lon) * cos0, R * rad(c.lat)] as const);
+  const xy = toPlane(corners);
   const triples = [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]];
   return triples.some(([i, j, k]) => {
     const [p, q, r] = [xy[i!]!, xy[j!]!, xy[k!]!];

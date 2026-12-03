@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { R, isDegenerate, isSelfCrossing, longestSpan, segmentsIntersect, type Point } from "./geometry.js";
+import type { Point } from "../../shared/src/api.js";
+import { R, isDegenerate, isSelfCrossing, longestSpan, quadArea, segmentsIntersect } from "./geometry.js";
 
 const deg = (m: number) => ((m / R) * 180) / Math.PI;
 const p = (lat: number, lon: number): Point => ({ lat, lon });
@@ -71,5 +72,11 @@ describe("quad checks", () => {
 
   it("makes an antimeridian quad too large", () => {
     expect(longestSpan([p(0, 179.99), p(0, -179.99), p(0.01, -179.99), p(0.01, 179.99)])).toBeGreaterThan(5000);
+  });
+
+  it("measures the quad area in square metres in either orientation", () => {
+    const sq = [p(10.77, 106.66), p(10.77, 106.66 + deg(20) / Math.cos((10.77 * Math.PI) / 180)), p(10.77 + deg(20), 106.66 + deg(20) / Math.cos((10.77 * Math.PI) / 180)), p(10.77 + deg(20), 106.66)];
+    expect(quadArea(sq)).toBeCloseTo(400, 0);
+    expect(quadArea([...sq].reverse())).toBeCloseTo(400, 0);
   });
 });
