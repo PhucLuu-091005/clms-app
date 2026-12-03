@@ -4,8 +4,9 @@ import pg from "pg";
 // Node runs this file directly (type stripping), so relative imports need the .ts extension.
 import { fail, privateAuthRoutes, publicAuthRoutes, requireAuth } from "./auth.ts";
 import { childRoutes } from "./children.ts";
+import { createRealtime, type Realtime } from "./realtime.ts";
 
-export function createApp(pool: pg.Pool, jwtSecret: string): express.Express {
+export function createApp(pool: pg.Pool, jwtSecret: string, realtime: Realtime = createRealtime(pool, jwtSecret)): express.Express {
   const app = express();
   // One proxy (nginx) sits in front; req.ip must be the client address for the audit log.
   app.set("trust proxy", 1);
@@ -22,7 +23,7 @@ export function createApp(pool: pg.Pool, jwtSecret: string): express.Express {
   // The body is parsed only after the session check, so an anonymous caller gets 401 and costs no parsing.
   app.use(requireAuth(jwtSecret), express.json());
   app.use(privateAuthRoutes(pool));
-  app.use(childRoutes(pool));
+  app.use(childRoutes(pool, realtime));
   app.use((_req, res) => fail(res, 404, "NOT_FOUND", "No such route"));
   // Express treats a handler as an error handler only when it declares 4 parameters.
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -49,9 +50,15 @@ export function createPool(connectionString: string): pg.Pool {
   return new pg.Pool({ connectionString, connectionTimeoutMillis: 2000, query_timeout: 2000 });
 }
 
-export function startServer(pool: pg.Pool, port: number, jwtSecret: string): Promise<import("node:http").Server> {
+export function startServer(
+  pool: pg.Pool,
+  port: number,
+  jwtSecret: string,
+  realtime: Realtime = createRealtime(pool, jwtSecret),
+): Promise<import("node:http").Server> {
   return new Promise((resolve) => {
-    const server = createApp(pool, jwtSecret).listen(port, () => resolve(server));
+    const server = createApp(pool, jwtSecret, realtime).listen(port, () => resolve(server));
+    realtime.io.attach(server);
   });
 }
 
@@ -71,8 +78,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // An idle client lost on a DB restart emits 'error'; unhandled, it would kill the process.
   pool.on("error", (err) => console.error("pg pool error:", err.message));
   const port = Number(process.env.PORT ?? 3000);
-  const server = await startServer(pool, port, jwtSecret);
+  const realtime = createRealtime(pool, jwtSecret);
+  await startServer(pool, port, jwtSecret, realtime);
   // PID 1 gets no default SIGTERM action, so without this docker stop waits for SIGKILL.
-  process.on("SIGTERM", () => server.close(() => void pool.end()));
+  // io.close() also closes the HTTP server and drops open sockets, which server.close() alone would wait for.
+  process.on("SIGTERM", () => void realtime.io.close(() => void pool.end()));
   console.log(`server listening on ${port}`);
 }
