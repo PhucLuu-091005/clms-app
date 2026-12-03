@@ -1,11 +1,12 @@
 import express from "express";
 import type pg from "pg";
 import { fail } from "./auth.ts";
+import type { Realtime } from "./realtime.ts";
 import { CHILD_SELECT, childGuard } from "./ownership.ts";
 
 const EXTERNAL_ID = /^[A-Za-z0-9._-]{1,64}$/;
 
-export function childRoutes(pool: pg.Pool): express.Router {
+export function childRoutes(pool: pg.Pool, realtime: Realtime): express.Router {
   const router = express.Router();
 
   router.get("/children", async (_req, res) => {
@@ -22,6 +23,7 @@ export function childRoutes(pool: pg.Pool): express.Router {
       "INSERT INTO children (parent_id, name) VALUES ($1, $2) RETURNING id, name, NULL::text AS device_external_id",
       [res.locals.parentId, name],
     );
+    realtime.joinChild(res.locals.parentId, rows[0].id);
     res.status(201).json(rows[0]);
   });
 
