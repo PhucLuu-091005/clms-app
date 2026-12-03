@@ -1,10 +1,16 @@
-import { formatCoordinates } from "./format";
+import { Navigate, Route, Routes } from "react-router-dom";
+import { AuthProvider, RequireAuth } from "./auth";
+import { Dashboard } from "./pages/Dashboard";
+import { Login } from "./pages/Login";
 
 export function App() {
   return (
-    <main>
-      <h1>CLMS</h1>
-      <p>{formatCoordinates(10.77689, 106.70081)}</p>
-    </main>
+    <AuthProvider>
+      <Routes>
+        <Route path="/login" element={<Login />} />
+        <Route path="/dashboard" element={<RequireAuth><Dashboard /></RequireAuth>} />
+        <Route path="*" element={<Navigate to="/dashboard" replace />} />
+      </Routes>
+    </AuthProvider>
   );
 }
