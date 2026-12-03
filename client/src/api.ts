@@ -1,4 +1,4 @@
-import type { ApiError, Credentials, Parent } from "@clms/shared";
+import type { ApiError, Child, Credentials, Parent } from "@clms/shared";
 
 export class ApiFailure extends Error {
   constructor(
@@ -37,6 +37,11 @@ export const api = {
   login: (c: Credentials) => post("/auth/login", c),
   register: (c: Credentials) => post("/auth/register", c),
   logout: () => request<void>("/auth/logout", { method: "POST" }),
+  children: () => request<Child[]>("/children"),
+  addChild: (name: string) =>
+    request<Child>("/children", { method: "POST", body: JSON.stringify({ name }) }),
+  linkDevice: (childId: string, external_id: string) =>
+    request<Child>(`/children/${childId}/device`, { method: "PUT", body: JSON.stringify({ external_id }) }),
 };
 
 export const OUTAGE = "Hệ thống tạm gián đoạn, thử lại sau";

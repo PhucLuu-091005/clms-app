@@ -69,7 +69,7 @@ describe.skipIf(!testDatabaseUrl)("children API", () => {
     it("ignores an id sent by the client", async () => {
       const id = "11111111-1111-4111-8111-111111111111";
       const res = await call("POST", "/children", cookieA, { name: "X", id });
-      expect((await res.json()).id).not.toBe(id);
+      expect(((await res.json()) as { id: string }).id).not.toBe(id);
     });
   });
 
@@ -102,7 +102,7 @@ describe.skipIf(!testDatabaseUrl)("children API", () => {
       const other = await addChild(cookieA, "Other");
       await link(cookieA, child.id, "dev-old");
       const res = await link(cookieA, child.id, "dev-new");
-      expect((await res.json()).device_external_id).toBe("dev-new");
+      expect(((await res.json()) as { device_external_id: string }).device_external_id).toBe("dev-new");
       expect((await link(cookieA, other.id, "dev-old")).status).toBe(200);
     });
   });
@@ -122,7 +122,7 @@ describe.skipIf(!testDatabaseUrl)("children API", () => {
         expect(await res.json()).toMatchObject({ code: "NOT_FOUND" });
       }
       const steal = await call("GET", "/children", cookieB);
-      expect((await steal.json()).map((c: { id: string }) => c.id)).not.toContain(mine.id);
+      expect(((await steal.json()) as Array<{ id: string }>).map((c) => c.id)).not.toContain(mine.id);
     });
 
     it("returns an own child with GET /children/:id", async () => {
@@ -175,7 +175,7 @@ describe.skipIf(!testDatabaseUrl)("children API", () => {
       const child = await addChild(cookieA, "Edge");
       const res = await link(cookieA, child.id, ` ${"A.b_-".repeat(10)}abcd `);
       expect(res.status).toBe(200);
-      expect((await res.json()).device_external_id).toBe("A.b_-".repeat(10) + "abcd");
+      expect(((await res.json()) as { device_external_id: string }).device_external_id).toBe("A.b_-".repeat(10) + "abcd");
     });
 
     it("checks ownership before validation", async () => {
