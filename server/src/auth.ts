@@ -12,8 +12,8 @@ const DUMMY_HASH = bcrypt.hashSync(randomUUID(), 10);
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function fail(res: express.Response, status: number, code: string, message: string): void {
-  res.status(status).json({ code, message });
+export function fail(res: express.Response, status: number, code: string, message: string, details?: object): void {
+  res.status(status).json(details ? { code, message, details } : { code, message });
 }
 
 function readCredentials(body: unknown): { email: string; password: string } | string {

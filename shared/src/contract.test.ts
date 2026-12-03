@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import SwaggerParser from "@apidevtools/swagger-parser";
 import { Ajv } from "ajv";
 import { describe, expect, it } from "vitest";
-import type { Alert, AreaConfig, ChildStatus } from "./api.js";
+import type { Alert, AreaConfig, AreaValidationReason, ChildStatus } from "./api.js";
 
 const root = new URL("../../", import.meta.url);
 const path = (p: string) => fileURLToPath(new URL(p, root));
@@ -57,6 +57,11 @@ describe("docs/openapi.yaml", () => {
     expect(components.schemas.ErrorCode.enum).toContain("INTERNAL");
   });
 
+  it("documents 503 on the area read", async () => {
+    const { paths } = await load("docs/openapi.yaml");
+    expect(Object.keys(paths["/children/{childId}/area"]?.get?.responses ?? {})).toContain("503");
+  });
+
   it("documents 409 on the alert ack", async () => {
     const { paths } = await load("docs/openapi.yaml");
     expect(Object.keys(paths["/alerts/{alertId}/ack"]?.post?.responses ?? {})).toContain("409");
@@ -100,6 +105,19 @@ describe("docs/openapi.yaml", () => {
     expect(Object.keys(mapping).sort()).toEqual(["circle", "quad"]);
     expect(mapping).toEqual({ circle: "#/components/schemas/CircleArea", quad: "#/components/schemas/QuadArea" });
     expect([schemas.CircleArea.properties.kind.enum[0], schemas.QuadArea.properties.kind.enum[0]]).toEqual(["circle", "quad"]);
+  });
+
+  it("lists every area 400 reason and returns it in the area PUT details", async () => {
+    const reasons: AreaValidationReason[] = [
+      "RADIUS_RANGE", "COORD_RANGE", "NOT_FINITE", "QUAD_CORNERS", "QUAD_SELF_CROSSING", "QUAD_DEGENERATE", "AREA_TOO_LARGE", "AREA_TOO_SMALL", "KIND",
+    ];
+    const doc = (await SwaggerParser.dereference(path("docs/openapi.yaml"))) as unknown as Doc;
+    expect(doc.components.schemas.AreaValidationReason.enum).toEqual(reasons);
+    const res = doc.paths["/children/{childId}/area"]!.put!.responses["400"] as Json;
+    const err = new Ajv({ strict: false }).compile(res.content["application/json"].schema);
+    const body = (reason: string) => ({ code: "VALIDATION", message: "x", details: { field: "corners", reason } });
+    for (const r of reasons) expect(err(body(r)), r).toBe(true);
+    expect(err(body("TOO_BIG"))).toBe(false);
   });
 
   it("limits the password to the 72 bytes bcrypt reads", async () => {

@@ -5,6 +5,16 @@ export interface ApiError {
   message: string;
   details?: Record<string, unknown>;
 }
+export type AreaValidationReason =
+  | "RADIUS_RANGE"
+  | "COORD_RANGE"
+  | "NOT_FINITE"
+  | "QUAD_CORNERS"
+  | "QUAD_SELF_CROSSING"
+  | "QUAD_DEGENERATE"
+  | "AREA_TOO_LARGE"
+  | "AREA_TOO_SMALL"
+  | "KIND";
 export interface Credentials { email: string; password: string }
 export interface Parent { id: string; email: string }
 export interface CreateChildRequest { name: string }

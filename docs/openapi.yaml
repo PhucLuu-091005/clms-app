@@ -138,6 +138,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Degraded" }
     put:
       summary: Save a new safe area
       description: Every save adds 1 to config_version. The 300 m confirmation is a UI rule, not an API rule.
@@ -152,7 +153,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AreaConfig" }
-        "400": { $ref: "#/components/responses/Invalid" }
+        "400": { $ref: "#/components/responses/InvalidArea" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
@@ -270,6 +271,21 @@ components:
     Invalid:
       description: The request is invalid. message gives the reason.
       content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
+    InvalidArea:
+      description: The area is invalid. details names the field and the reason (CM-21 shows the reason to the parent). A body that is not JSON has no details.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ApiError"
+              - type: object
+                properties:
+                  details:
+                    type: object
+                    required: [field, reason]
+                    properties:
+                      field: { type: string, example: "corners[2].lat" }
+                      reason: { $ref: "#/components/schemas/AreaValidationReason" }
     Unauthorized:
       description: No valid session
       content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
@@ -296,6 +312,16 @@ components:
         code: { $ref: "#/components/schemas/ErrorCode" }
         message: { type: string }
         details: { type: object, additionalProperties: true }
+    AreaValidationReason:
+      type: string
+      description: >-
+        RADIUS_RANGE outside 10 to 5000 m. COORD_RANGE lat outside -85 to 85 (the map limit) or lon outside -180 to 180.
+        NOT_FINITE not a finite JSON number. QUAD_CORNERS not exactly 4 corners.
+        QUAD_SELF_CROSSING edges cross or touch in the (lon, lat) plane.
+        QUAD_DEGENERATE a repeated corner or a corner within 0.01 m of the line through two other corners.
+        AREA_TOO_LARGE two corners more than 5000 m apart, or a circle that reaches longitude 180.
+        AREA_TOO_SMALL a quad smaller than 314 m2 (a circle of 10 m). KIND unknown kind, or fields of circle and quad mixed.
+      enum: [RADIUS_RANGE, COORD_RANGE, NOT_FINITE, QUAD_CORNERS, QUAD_SELF_CROSSING, QUAD_DEGENERATE, AREA_TOO_LARGE, AREA_TOO_SMALL, KIND]
     Credentials:
       type: object
       required: [email, password]
