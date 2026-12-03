@@ -67,6 +67,11 @@ describe("validateFix", () => {
     expect(validateFix({ ...FIX, recorded_at: iso(NOW + 5001) }, ctx)).toEqual({ ok: false, reason: "FUTURE" });
   });
 
+  it("STALE when the clock is not a number, so a bad caller fails closed", () => {
+    expect(validateFix(FIX, { ...ctx, now: Number.NaN })).toEqual({ ok: false, reason: "STALE" });
+    expect(validateFix(FIX, { deviceId: "phone-child-a" } as typeof ctx)).toEqual({ ok: false, reason: "STALE" });
+  });
+
   describe("JUMP", () => {
     const previous: Fix = { device_id: "phone-child-a", lat: 0, lon: 0, recorded_at: iso(NOW - 10_000) };
     const at = (lat: number, ms: number) => ({ ...previous, lat, recorded_at: iso(ms) });
@@ -117,15 +122,23 @@ describe("gateFix", () => {
     },
   );
 
+  it("a missing adapter response gives UNKNOWN", () => {
+    for (const response of [undefined, null]) {
+      expect(gateFix(response, ctx)).toEqual({ ok: false, decision: { result: "UNKNOWN", reason: "GPS_BAD_RESPONSE" } });
+    }
+  });
+
+  const previous = { ...FIX, recorded_at: iso(NOW - 5000) };
   it.each([
-    ["NULL", { ...FIX, lat: null }],
-    ["RANGE", { ...FIX, lat: 91 }],
-    ["DEVICE", { ...FIX, device_id: "wrong-phone-child-a" }],
-    ["STALE", { ...FIX, recorded_at: iso(NOW - 61_000) }],
-    ["FUTURE", { ...FIX, recorded_at: iso(NOW + 6000) }],
-  ])("AC5: a %s fix gives UNKNOWN and never reaches the checkers", (reason, fix) => {
+    ["NULL", { ...FIX, lat: null }, undefined],
+    ["RANGE", { ...FIX, lat: 91 }, undefined],
+    ["DEVICE", { ...FIX, device_id: "wrong-phone-child-a" }, undefined],
+    ["STALE", { ...FIX, recorded_at: iso(NOW - 61_000) }, undefined],
+    ["FUTURE", { ...FIX, recorded_at: iso(NOW + 6000) }, undefined],
+    ["JUMP", { ...FIX, lat: FIX.lat + 0.05, recorded_at: iso(NOW) }, previous],
+  ])("AC5: a %s fix gives UNKNOWN and never reaches the checkers", (reason, fix, prev) => {
     const checker = vi.fn();
-    const gate = gateFix({ status: "OK", fix }, ctx);
+    const gate = gateFix({ status: "OK", fix }, { ...ctx, previous: prev });
     if (gate.ok) checker(gate.fix);
     expect(gate).toEqual({ ok: false, decision: { result: "UNKNOWN", reason: `FIX_${reason}` } });
     expect(checker).not.toHaveBeenCalled();

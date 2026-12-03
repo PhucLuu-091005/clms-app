@@ -36,8 +36,9 @@ export function validateFix(
     return reject("DEVICE");
   }
   const previousTime = previous ? Date.parse(previous.recorded_at) : Number.NaN;
-  if (now - time > MAX_AGE_MS || time < previousTime) return reject("STALE");
-  if (time > now + MAX_SKEW_MS) return reject("FUTURE");
+  // Negated, so a NaN or missing `now` rejects the fix instead of letting old data through (SAF-1).
+  if (!(now - time <= MAX_AGE_MS) || time < previousTime) return reject("STALE");
+  if (!(time <= now + MAX_SKEW_MS)) return reject("FUTURE");
   if (previous) {
     const metres = distanceM(previous, { lat, lon });
     const seconds = (time - previousTime) / 1000;
@@ -46,7 +47,8 @@ export function validateFix(
   return { ok: true };
 }
 
-export function gateFix(response: { status: string; fix?: unknown }, ctx: FixContext): Gate {
+export function gateFix(response: { status: string; fix?: unknown } | null | undefined, ctx: FixContext): Gate {
+  if (!response) return { ok: false, decision: { result: "UNKNOWN", reason: "GPS_BAD_RESPONSE" } };
   if (response.status !== "OK") return { ok: false, decision: { result: "UNKNOWN", reason: `GPS_${response.status}` } };
   const verdict = validateFix(response.fix as Partial<Fix> | undefined, ctx);
   if (!verdict.ok) return { ok: false, decision: { result: "UNKNOWN", reason: `FIX_${verdict.reason}` } };
