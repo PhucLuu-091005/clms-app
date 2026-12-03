@@ -120,6 +120,16 @@ describe("split", () => {
     expect(votes).toEqual({ A: "INSIDE", B: "INSIDE", C: "INVALID" });
   });
 
+  it("INVALID on a redirect, which is not followed", async () => {
+    stubs.A.handle = (_req, res) => {
+      res.writeHead(307, { location: `${urls.B}/check` });
+      res.end();
+    };
+    const { votes } = await split({ point, area }, { urls });
+    expect(votes).toEqual({ A: "INVALID", B: "INSIDE", C: "INSIDE" });
+    expect(stubs.B.hits).toEqual(["POST /check"]);
+  });
+
   it("INVALID when the connection drops before an answer", async () => {
     stubs.B.handle = (_req, res) => res.socket?.destroy();
     const { votes } = await split({ point, area }, { urls });

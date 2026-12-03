@@ -63,7 +63,9 @@ describe("selfCheckingVote", () => {
     let clock = 0;
     const now = () => clock;
     const after = (ms: number, channel: Channel): Channel => async (v) => {
-      await new Promise((r) => setImmediate(r));
+      // Microtasks only, so the comparator's real timers cannot fire first; three ticks let the
+      // other channel's finish be stamped before this clock moves, whichever channel comes first.
+      for (let i = 0; i < 3; i++) await Promise.resolve();
       clock += ms;
       return channel(v);
     };
@@ -92,6 +94,22 @@ describe("selfCheckingVote", () => {
       const started = performance.now();
       expect(await selfCheckingVote(MAJORITY, { channels: [channelCount, never] })).toEqual(fault("VOTER_LATE"));
       expect(performance.now() - started).toBeLessThan(1000);
+    });
+
+    it("two channels that never finish → VOTER_LATE after the 1000 ms budget", async () => {
+      const never: Channel = () => new Promise(() => {});
+      const started = performance.now();
+      expect(await selfCheckingVote(MAJORITY, { channels: [never, never] })).toEqual(fault("VOTER_LATE"));
+      expect(performance.now() - started).toBeGreaterThanOrEqual(990);
+    });
+
+    it("one channel throws and the other never finishes → VOTER_ERROR", async () => {
+      const never: Channel = () => new Promise(() => {});
+      const broken: Channel = () => {
+        throw new Error("injected");
+      };
+      expect(await selfCheckingVote(MAJORITY, { channels: [never, broken] })).toEqual(fault("VOTER_ERROR"));
+      expect(await selfCheckingVote(MAJORITY, { channels: [broken, never] })).toEqual(fault("VOTER_ERROR"));
     });
 
     it("a channel 2 that finishes 150 ms late → VOTER_LATE", async () => {

@@ -152,6 +152,16 @@ describe("probeChecker", () => {
     expect(await probeChecker(stub.url)).toBe(false);
   });
 
+  it("fails when /health redirects", async () => {
+    stub.handle = (req, res) => {
+      if (req.path === "/moved") return send(res, 200, { status: "ok" });
+      if (req.path !== "/health") return correct(req, res);
+      res.writeHead(307, { location: `${stub.url}/moved` });
+      res.end();
+    };
+    expect(await probeChecker(stub.url)).toBe(false);
+  });
+
   it("fails when the checker hangs", async () => {
     stub.handle = hang;
     expect(await probeChecker(stub.url, { timeoutMs: 50 })).toBe(false);
