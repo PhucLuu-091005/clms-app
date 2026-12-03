@@ -45,8 +45,9 @@ CREATE TABLE areas (
     WHEN 'circle' THEN center_lat IS NOT NULL AND center_lon IS NOT NULL AND radius_m IS NOT NULL
       AND quad_lat IS NULL AND quad_lon IS NULL
     ELSE center_lat IS NULL AND center_lon IS NULL AND radius_m IS NULL
-      AND array_length(quad_lat, 1) = 4 AND array_length(array_remove(quad_lat, NULL), 1) = 4
-      AND array_length(quad_lon, 1) = 4 AND array_length(array_remove(quad_lon, NULL), 1) = 4
+      -- array_lower: a '[0:3]' array has 4 elements but quad_lat[4] is NULL for code that reads 1..4.
+      AND array_lower(quad_lat, 1) = 1 AND array_length(quad_lat, 1) = 4 AND array_length(array_remove(quad_lat, NULL), 1) = 4
+      AND array_lower(quad_lon, 1) = 1 AND array_length(quad_lon, 1) = 4 AND array_length(array_remove(quad_lon, NULL), 1) = 4
       AND -90 <= ALL (quad_lat) AND 90 >= ALL (quad_lat)
       AND -180 <= ALL (quad_lon) AND 180 >= ALL (quad_lon)
   END, false))
@@ -90,7 +91,7 @@ CREATE TABLE decisions (
   latency_ms integer NOT NULL CHECK (latency_ms >= 0),
   lease_token bigint NOT NULL,
   decided_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (id, child_id),
+  UNIQUE (id, session_id),
   FOREIGN KEY (session_id, child_id) REFERENCES monitoring_sessions (id, child_id) ON DELETE CASCADE,
   FOREIGN KEY (area_id, child_id) REFERENCES areas (id, child_id) ON DELETE CASCADE,
   FOREIGN KEY (fix_id, child_id) REFERENCES location_fixes (id, child_id) ON DELETE CASCADE,
@@ -118,7 +119,10 @@ CREATE TABLE alerts (
   -- The episode ends (child back inside, signal back) when this is set; ack alone does not end it.
   closed_at timestamptz,
   FOREIGN KEY (session_id, child_id) REFERENCES monitoring_sessions (id, child_id) ON DELETE CASCADE,
-  FOREIGN KEY (decision_id, child_id) REFERENCES decisions (id, child_id) ON DELETE CASCADE
+  -- Same session, not only same child, so history never pins an alert on an old session's decision.
+  FOREIGN KEY (decision_id, session_id) REFERENCES decisions (id, session_id) ON DELETE CASCADE,
+  CHECK (status <> 'ACKED' OR acked_at IS NOT NULL),
+  CHECK (status NOT IN ('DELIVERED', 'ACKED') OR delivered_at IS NOT NULL)
 );
 -- D-2: one alert per episode. Scoped to the session, so an episode left open when monitoring
 -- stopped cannot suppress the alert of the next session.
