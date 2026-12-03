@@ -28,3 +28,10 @@ test(".env.example defines every required variable", () => {
     assert.match(example, new RegExp(`^${name}=`, "m"));
   }
 });
+
+// gps-cloud has no auth (D1-5), so its control page must stay on this machine.
+test("gps-cloud publishes its port on 127.0.0.1 only", () => {
+  const compose = read("docker-compose.yml");
+  assert.match(compose, /^\s+gps-cloud:\n/m);
+  assert.match(compose, /ports: \["127\.0\.0\.1:\$\{GPS_CLOUD_PORT:-13200\}:3200"\]/);
+});
