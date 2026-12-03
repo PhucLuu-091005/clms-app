@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": [
+    "server/src",
+    "worker/src",
+    "gps-adapter/src",
+    "gps-cloud/src",
+    "shared/src",
+    "checkers/*/src"
+  ]
+}
