@@ -11,6 +11,7 @@ interface FieldFormProps {
   id: string;
   label: string;
   button: string;
+  buttonLabel?: string;
   valid: (value: string) => boolean;
   invalidMessage: string;
   send: (value: string) => Promise<void>;
@@ -18,7 +19,7 @@ interface FieldFormProps {
 }
 
 // Same rules as the server, which stays the authority.
-function FieldForm({ id, label, button, valid, invalidMessage, send, conflictMessage }: FieldFormProps) {
+function FieldForm({ id, label, button, buttonLabel, valid, invalidMessage, send, conflictMessage }: FieldFormProps) {
   const [value, setValue] = useState("");
   const [error, setError] = useState("");
   const [invalid, setInvalid] = useState(false);
@@ -54,7 +55,7 @@ function FieldForm({ id, label, button, valid, invalidMessage, send, conflictMes
         aria-describedby={error ? `${id}-error` : undefined}
       />
       {error && <p id={`${id}-error`} role="alert" className="form-error">{error}</p>}
-      <button type="submit" disabled={sending}>{button}</button>
+      <button type="submit" disabled={sending} aria-label={buttonLabel}>{button}</button>
     </form>
   );
 }
@@ -95,6 +96,7 @@ export function Dashboard() {
               id={`device-${c.id}`}
               label={`Mã thiết bị của ${c.name}`}
               button="Gắn thiết bị"
+              buttonLabel={`Gắn thiết bị cho ${c.name}`}
               valid={(v) => /^[A-Za-z0-9._-]{1,64}$/.test(v)}
               invalidMessage={DEVICE_ERROR}
               conflictMessage={DEVICE_TAKEN}
@@ -110,8 +112,14 @@ export function Dashboard() {
         valid={(v) => v.length > 0 && [...v].length <= 100}
         invalidMessage={NAME_ERROR}
         send={async (v) => {
-          const child = await api.addChild(v);
-          setChildren((list) => [...(list ?? []), child]);
+          await api.addChild(v);
+          // Reload instead of appending: after a failed first load the list is unknown.
+          try {
+            setChildren(await api.children());
+            setLoadFailed(false);
+          } catch {
+            setLoadFailed(true);
+          }
         }}
       />
       <button type="button" onClick={onLogout}>Đăng xuất</button>

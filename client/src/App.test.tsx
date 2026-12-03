@@ -299,7 +299,7 @@ describe("children and devices", () => {
     children = [{ id: "c1", name: "Bé An", device_external_id: null }];
     const user = openDashboard();
     await user.type(await screen.findByLabelText("Mã thiết bị của Bé An"), "dev-1");
-    await user.click(screen.getByRole("button", { name: "Gắn thiết bị" }));
+    await user.click(screen.getByRole("button", { name: "Gắn thiết bị cho Bé An" }));
     await waitFor(() => expect(screen.getByRole("listitem").textContent).toContain("dev-1"));
     expect(screen.queryByRole("alert")).toBeNull();
   });
@@ -308,7 +308,7 @@ describe("children and devices", () => {
     children = [{ id: "c1", name: "Bé An", device_external_id: null }];
     const user = openDashboard();
     await user.type(await screen.findByLabelText("Mã thiết bị của Bé An"), "taken");
-    await user.click(screen.getByRole("button", { name: "Gắn thiết bị" }));
+    await user.click(screen.getByRole("button", { name: "Gắn thiết bị cho Bé An" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Thiết bị này đã được gắn cho bé khác");
     expect(screen.getByRole("listitem").textContent).toContain("Chưa gắn thiết bị");
   });
@@ -317,7 +317,7 @@ describe("children and devices", () => {
     children = [{ id: "c1", name: "Bé An", device_external_id: null }];
     const user = openDashboard();
     await user.type(await screen.findByLabelText("Mã thiết bị của Bé An"), "bad id");
-    await user.click(screen.getByRole("button", { name: "Gắn thiết bị" }));
+    await user.click(screen.getByRole("button", { name: "Gắn thiết bị cho Bé An" }));
     expect((await screen.findByRole("alert")).textContent).toContain("1 đến 64 ký tự");
   });
 
@@ -326,12 +326,29 @@ describe("children and devices", () => {
     const user = openDashboard();
     await user.type(await screen.findByLabelText("Mã thiết bị của Bé An"), "dev-1");
     fetchMock.mockRejectedValueOnce(new TypeError("down"));
-    await user.click(screen.getByRole("button", { name: "Gắn thiết bị" }));
+    await user.click(screen.getByRole("button", { name: "Gắn thiết bị cho Bé An" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Hệ thống tạm gián đoạn, thử lại sau");
     await user.type(screen.getByLabelText("Tên của bé"), "Bé Bình");
     fetchMock.mockImplementationOnce(async () => json(503, { code: "DEGRADED", message: "x" }));
     await user.click(screen.getByRole("button", { name: "Thêm con" }));
-    await waitFor(() => expect(screen.getAllByRole("alert")[0]!.textContent).toBe("Hệ thống tạm gián đoạn, thử lại sau"));
+    await waitFor(() =>
+      expect(document.getElementById("child-name-error")?.textContent).toBe("Hệ thống tạm gián đoạn, thử lại sau"),
+    );
+    expect(screen.getByLabelText("Tên của bé").getAttribute("aria-describedby")).toBe("child-name-error");
+  });
+
+  it("reloads the list after an add when the first load failed", async () => {
+    children = [{ id: "c1", name: "Child A", device_external_id: null }];
+    session = true;
+    fetchMock.mockImplementationOnce(async () => json(200, PARENT));
+    fetchMock.mockImplementationOnce(async () => json(503, { code: "DEGRADED", message: "x" }));
+    open("/dashboard");
+    await screen.findByRole("alert");
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Tên của bé"), "Bé An");
+    await user.click(screen.getByRole("button", { name: "Thêm con" }));
+    await waitFor(() => expect(screen.getAllByRole("listitem").length).toBe(2));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("shows the outage message when the list cannot load", async () => {

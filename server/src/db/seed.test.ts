@@ -61,4 +61,19 @@ describe.skipIf(!testDatabaseUrl)("seed", () => {
       }
     }
   });
+
+  it("restores the export file of a device that was replaced and linked again", async () => {
+    const before = (await linked()).rows;
+    await client.query("UPDATE devices SET external_id = 'tmp', export_file = NULL WHERE external_id = 'phone-child-a'");
+    await client.query("UPDATE devices SET external_id = 'phone-child-a' WHERE external_id = 'tmp'");
+    await seed(client);
+    expect((await linked()).rows).toEqual(before);
+  });
+
+  it("leaves the export file of a different device alone", async () => {
+    await client.query("UPDATE devices SET external_id = 'other', export_file = NULL WHERE external_id = 'phone-child-b'");
+    await seed(client);
+    const { rows } = await client.query("SELECT export_file FROM devices WHERE external_id = 'other'");
+    expect(rows[0].export_file).toBeNull();
+  });
 });

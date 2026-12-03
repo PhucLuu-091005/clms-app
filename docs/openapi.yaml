@@ -72,6 +72,7 @@ paths:
                 items: { $ref: "#/components/schemas/Child" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Degraded" }
     post:
       summary: Add a child
       requestBody:
@@ -102,6 +103,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Degraded" }
   /children/{childId}/device:
     parameters: [{ $ref: "#/components/parameters/childId" }]
     put:
@@ -319,7 +321,7 @@ components:
       type: object
       required: [external_id]
       properties:
-        external_id: { type: string, minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9._-]+$", description: Trimmed before the checks. }
+        external_id: { type: string, minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9._-]+$", description: "Trimmed and lower-cased before the checks, so device ids are case-insensitive." }
     Child:
       type: object
       required: [id, name, device_external_id]

@@ -18,7 +18,7 @@ export function childRoutes(pool: pg.Pool): express.Router {
 
   router.post("/children", async (req, res) => {
     const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
-    if (!name || [...name].length > 100) return fail(res, 400, "VALIDATION", "name must be 1 to 100 characters");
+    if (!name || [...name].length > 100 || /[\u0000-\u001f\u007f]/.test(name)) return fail(res, 400, "VALIDATION", "name must be 1 to 100 characters");
     const { rows } = await pool.query(
       "INSERT INTO children (parent_id, name) VALUES ($1, $2) RETURNING id, name, NULL::text AS device_external_id",
       [res.locals.parentId, name],
@@ -42,7 +42,7 @@ export function childRoutes(pool: pg.Pool): express.Router {
   router.put("/children/:childId/device", async (req, res) => {
     const child = await findOwn(req.params.childId, res.locals.parentId);
     if (!child) return fail(res, 404, "NOT_FOUND", "No such child");
-    const externalId = typeof req.body?.external_id === "string" ? req.body.external_id.trim() : "";
+    const externalId = typeof req.body?.external_id === "string" ? req.body.external_id.trim().toLowerCase() : "";
     if (!EXTERNAL_ID.test(externalId)) {
       return fail(res, 400, "VALIDATION", "external_id must be 1 to 64 characters of A-Z a-z 0-9 . _ -");
     }
