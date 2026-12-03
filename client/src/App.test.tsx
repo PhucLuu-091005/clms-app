@@ -25,6 +25,11 @@ beforeEach(() => {
       session = true;
       return json(200, PARENT);
     }
+    if (url === "/api/auth/register") {
+      if (body.email === PARENT.email) return json(409, { code: "CONFLICT", message: "x" });
+      session = true;
+      return json(201, { id: "p2", email: body.email });
+    }
     if (url === "/api/auth/logout") {
       session = false;
       return json(204);
@@ -127,5 +132,26 @@ describe("logout", () => {
     await user.click(await screen.findByRole("button", { name: "Đăng xuất" }));
     await waitFor(() => expect(screen.getByRole("heading", { name: "Đăng nhập" })).toBeTruthy());
     expect(calls("/api/auth/logout")).toBe(1);
+  });
+});
+
+describe("register", () => {
+  async function fill(email: string) {
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Email"), email);
+    await user.type(screen.getByLabelText("Mật khẩu"), GOOD);
+    await user.click(screen.getByRole("button", { name: "Đăng ký" }));
+  }
+
+  it("goes to the dashboard after a new registration", async () => {
+    open("/register");
+    await fill("new@clms.test");
+    expect(await screen.findByText("new@clms.test")).toBeTruthy();
+  });
+
+  it("shows a message when the email is taken", async () => {
+    open("/register");
+    await fill(PARENT.email);
+    expect((await screen.findByRole("alert")).textContent).toBe("Email này đã được dùng");
   });
 });
