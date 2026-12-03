@@ -1,0 +1,436 @@
+openapi: 3.0.3
+info:
+  title: CLMS web API
+  version: 1.0.0
+  description: >
+    The reverse proxy adds the prefix /api, so paths here omit it. A parent logs in once and the
+    server sets the httpOnly cookie clms_session. Another parent's child or alert answers 404, never
+    403, so ids do not leak (SEC-1). Every operation except GET /health can also answer 429 (rate limit).
+security:
+  - cookieAuth: []
+paths:
+  /auth/register:
+    post:
+      summary: Create a parent account and log in
+      security: []
+      requestBody: { $ref: "#/components/requestBodies/Credentials" }
+      responses:
+        "201":
+          description: Account created. Sets the session cookie.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Parent" }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Degraded" }
+  /auth/login:
+    post:
+      summary: Log in
+      security: []
+      requestBody: { $ref: "#/components/requestBodies/Credentials" }
+      responses:
+        "200":
+          description: Logged in. Sets the session cookie.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Parent" }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+  /auth/logout:
+    post:
+      summary: Log out
+      responses:
+        "204": { description: The session cookie is cleared }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+  /auth/me:
+    get:
+      summary: The logged-in parent
+      responses:
+        "200":
+          description: The parent
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Parent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+  /children:
+    get:
+      summary: The children of the parent
+      responses:
+        "200":
+          description: The children
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Child" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+    post:
+      summary: Add a child
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateChildRequest" }
+      responses:
+        "201":
+          description: The child, with a random UUID
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Child" }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Degraded" }
+  /children/{childId}:
+    parameters: [{ $ref: "#/components/parameters/childId" }]
+    get:
+      summary: One child
+      responses:
+        "200":
+          description: The child
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Child" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+  /children/{childId}/device:
+    parameters: [{ $ref: "#/components/parameters/childId" }]
+    put:
+      summary: Link a GPS device to the child
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LinkDeviceRequest" }
+      responses:
+        "200":
+          description: The child with its device
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Child" }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Degraded" }
+  /children/{childId}/area:
+    parameters: [{ $ref: "#/components/parameters/childId" }]
+    get:
+      summary: The active safe area
+      responses:
+        "200":
+          description: The area, or area null with config_version 0 when none is set
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AreaConfig" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+    put:
+      summary: Save a new safe area
+      description: Every save adds 1 to config_version. The 300 m confirmation is a UI rule, not an API rule.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Area" }
+      responses:
+        "200":
+          description: The saved area
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AreaConfig" }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Degraded" }
+  /children/{childId}/monitoring:
+    parameters: [{ $ref: "#/components/parameters/childId" }]
+    get:
+      summary: Whether monitoring is on
+      responses:
+        "200":
+          description: The state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MonitoringState" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+    put:
+      summary: Turn monitoring on or off
+      description: Turning it off cancels the alerts that are still PENDING.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MonitoringState" }
+      responses:
+        "200":
+          description: The new state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MonitoringState" }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Degraded" }
+  /children/{childId}/status:
+    parameters: [{ $ref: "#/components/parameters/childId" }]
+    get:
+      summary: The last decision and the age of the last fix
+      responses:
+        "200":
+          description: The status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChildStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+  /children/{childId}/alerts:
+    parameters: [{ $ref: "#/components/parameters/childId" }]
+    get:
+      summary: The alerts of the child, newest first
+      responses:
+        "200":
+          description: The alerts
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Alert" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+  /alerts/{alertId}/ack:
+    post:
+      summary: Acknowledge an alert
+      parameters:
+        - { name: alertId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: >
+            The alert with status ACKED. Acking a PENDING alert sets delivered_at to acked_at, because
+            the parent saw it. Repeating the call changes nothing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Alert" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Degraded" }
+  /health:
+    get:
+      summary: Server and database state
+      security: []
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+        "503":
+          description: The database is down
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: clms_session
+      description: HttpOnly; Secure; SameSite=Strict. Set by register and login, cleared by logout.
+  parameters:
+    childId:
+      { name: childId, in: path, required: true, schema: { type: string, format: uuid } }
+  requestBodies:
+    Credentials:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Credentials" }
+  responses:
+    Invalid:
+      description: The request is invalid. message gives the reason.
+      content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
+    Unauthorized:
+      description: No valid session
+      content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
+    NotFound:
+      description: The resource does not exist or belongs to another parent
+      content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
+    Conflict:
+      description: The request conflicts with the current state (email or device taken, alert cancelled)
+      content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
+    TooManyRequests:
+      description: Rate limit exceeded
+      content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
+    Degraded:
+      description: The database cannot write by majority, so nothing changed (DEGRADED)
+      content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
+  schemas:
+    ErrorCode:
+      type: string
+      enum: [VALIDATION, UNAUTHORIZED, NOT_FOUND, CONFLICT, RATE_LIMITED, DEGRADED]
+    ApiError:
+      type: object
+      required: [code, message]
+      properties:
+        code: { $ref: "#/components/schemas/ErrorCode" }
+        message: { type: string }
+        details: { type: object, additionalProperties: true }
+    Credentials:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8, maxLength: 72 }  # bcrypt ignores bytes after 72
+    Parent:
+      type: object
+      required: [id, email]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+    CreateChildRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1 }
+    LinkDeviceRequest:
+      type: object
+      required: [external_id]
+      properties:
+        external_id: { type: string, minLength: 1 }
+    Child:
+      type: object
+      required: [id, name, device_external_id]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        device_external_id: { type: string, nullable: true }
+    Point:
+      type: object
+      required: [lat, lon]
+      properties:
+        lat: { type: number, minimum: -90, maximum: 90 }
+        lon: { type: number, minimum: -180, maximum: 180 }
+    CircleArea:
+      type: object
+      required: [kind, center, radius_m]
+      properties:
+        kind: { type: string, enum: [circle] }
+        center: { $ref: "#/components/schemas/Point" }
+        radius_m: { type: number, minimum: 10, maximum: 5000 }
+      example: { kind: circle, center: { lat: 10.7721, lon: 106.6602 }, radius_m: 200 }
+    QuadArea:
+      type: object
+      required: [kind, corners]
+      description: Four corners in order around the quad. A self-crossing quad answers 400.
+      properties:
+        kind: { type: string, enum: [quad] }
+        corners:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items: { $ref: "#/components/schemas/Point" }
+      example:
+        kind: quad
+        corners:
+          - { lat: 10.77, lon: 106.65 }
+          - { lat: 10.77, lon: 106.67 }
+          - { lat: 10.78, lon: 106.67 }
+          - { lat: 10.78, lon: 106.65 }
+    Area:
+      oneOf:
+        - $ref: "#/components/schemas/CircleArea"
+        - $ref: "#/components/schemas/QuadArea"
+      discriminator:
+        propertyName: kind
+        mapping:
+          circle: "#/components/schemas/CircleArea"
+          quad: "#/components/schemas/QuadArea"
+    AreaConfig:
+      type: object
+      required: [config_version, area]
+      properties:
+        config_version: { type: integer, minimum: 0 }
+        area:
+          anyOf:
+            - $ref: "#/components/schemas/Area"
+            - { type: object, nullable: true, enum: [null] }
+    MonitoringState:
+      type: object
+      required: [enabled]
+      properties:
+        enabled: { type: boolean }
+    DecisionResult:
+      type: string
+      enum: [INSIDE, OUTSIDE, UNKNOWN]
+    ChildStatus:
+      type: object
+      required: [monitoring_enabled, decision, decided_at, fix, fix_recorded_at, fix_age_s, stale, reason]
+      description: >
+        SAF-1: INSIDE or OUTSIDE needs monitoring_enabled true, stale false and a fix. Otherwise the
+        server sends UNKNOWN with a reason. decision, fix and their times are null before the first
+        decision. stale is true when the fix is older than 60 s.
+      properties:
+        monitoring_enabled: { type: boolean }
+        decision: { type: string, nullable: true, enum: [INSIDE, OUTSIDE, UNKNOWN, null] }
+        decided_at: { type: string, format: date-time, nullable: true }
+        fix:
+          anyOf:
+            - $ref: "#/components/schemas/Point"
+            - { type: object, nullable: true, enum: [null] }
+        fix_recorded_at: { type: string, format: date-time, nullable: true }
+        fix_age_s: { type: integer, minimum: 0, nullable: true }
+        stale: { type: boolean }
+        reason:
+          type: string
+          nullable: true
+          enum: [STALE_FIX, GPS_UNAVAILABLE, INVALID_FIX, NO_MAJORITY, NO_AREA, MONITORING_OFF, null]
+      anyOf:
+        - properties:
+            decision: { enum: [UNKNOWN] }
+            reason: { type: string }
+        - properties:
+            decision: { type: string, nullable: true, enum: [null] }
+        - properties:
+            decision: { enum: [INSIDE, OUTSIDE] }
+            monitoring_enabled: { enum: [true] }
+            stale: { enum: [false] }
+            fix: { type: object }
+    AlertType:
+      type: string
+      enum: [OUT_OF_AREA, SIGNAL_LOST, MONITORING_FAULT]
+    AlertStatus:
+      type: string
+      enum: [PENDING, DELIVERED, ACKED, CANCELLED]
+    Alert:
+      type: object
+      required: [id, child_id, type, status, created_at, delivered_at, acked_at]
+      properties:
+        id: { type: string, format: uuid }
+        child_id: { type: string, format: uuid }
+        type: { $ref: "#/components/schemas/AlertType" }
+        status: { $ref: "#/components/schemas/AlertStatus" }
+        created_at: { type: string, format: date-time }
+        delivered_at: { type: string, format: date-time, nullable: true }
+        acked_at: { type: string, format: date-time, nullable: true }
+    Health:
+      type: object
+      required: [status, db]
+      properties:
+        status: { type: string, enum: [ok, error] }
+        db: { type: string, enum: [ok, down] }
