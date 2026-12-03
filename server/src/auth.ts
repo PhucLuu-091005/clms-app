@@ -31,6 +31,22 @@ function startSession(res: express.Response, parentId: string, secret: string): 
 
 export function publicAuthRoutes(pool: pg.Pool, secret: string): express.Router {
   const router = express.Router();
+  router.post("/auth/register", async (req, res) => {
+    const creds = readCredentials(req.body);
+    if (typeof creds === "string") return fail(res, 400, "VALIDATION", creds);
+    const hash = await bcrypt.hash(creds.password, 10);
+    let parent;
+    try {
+      ({ rows: [parent] } = await pool.query(
+        "INSERT INTO parents (email, password_hash) VALUES ($1, $2) RETURNING id, email",
+        [creds.email, hash],
+      ));
+    } catch (err) {
+      if ((err as { code?: string }).code === "23505") return fail(res, 409, "CONFLICT", "The email is already registered");
+      throw err;
+    }
+    startSession(res, parent.id, secret).status(201).json(parent);
+  });
   router.post("/auth/login", async (req, res) => {
     const creds = readCredentials(req.body);
     if (typeof creds === "string") return fail(res, 400, "VALIDATION", creds);
