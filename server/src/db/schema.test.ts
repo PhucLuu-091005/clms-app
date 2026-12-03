@@ -24,7 +24,7 @@ describe.skipIf(!testDatabaseUrl)("schema constraints", () => {
       "INSERT INTO areas (child_id, version, active, kind, center_lat, center_lon, radius_m) VALUES ($1, $2, $3, 'circle', $4, $5, $6) RETURNING id",
       [child, version, active, lat, lon, radius],
     );
-  const quad = (child: string, version: number, lats: (number | null)[], lons: number[]) =>
+  const quad = (child: string, version: number, lats: (number | null)[] | string, lons: number[]) =>
     q(
       "INSERT INTO areas (child_id, version, active, kind, quad_lat, quad_lon) VALUES ($1, $2, false, 'quad', $3, $4) RETURNING id",
       [child, version, lats, lons],
@@ -81,6 +81,7 @@ describe.skipIf(!testDatabaseUrl)("schema constraints", () => {
       await expect(quad(child, 1, [10, null, 11, 11], [106, 107, 107, 106])).rejects.toMatchObject(CHECK);
       await expect(quad(child, 1, [10, 91, 11, 11], [106, 107, 107, 106])).rejects.toMatchObject(CHECK);
       await expect(q("INSERT INTO areas (child_id, version, kind) VALUES ($1, 1, 'quad')", [child])).rejects.toMatchObject(CHECK);
+      await expect(quad(child, 1, "[0:3]={10,10,11,11}", [106, 107, 107, 106])).rejects.toMatchObject(CHECK);
     });
 
     it("keeps one active area and unique versions per child", async () => {
@@ -185,6 +186,28 @@ describe.skipIf(!testDatabaseUrl)("schema constraints", () => {
       const next = await openSession(child);
       await expect(alert(child, next)).resolves.toBeDefined();
       await expect(alert(child, next)).rejects.toMatchObject(UNIQUE);
+    });
+
+    it("rejects ACKED without acked_at, and DELIVERED or ACKED without delivered_at", async () => {
+      const child = await newChild();
+      const session = await openSession(child);
+      const set = (fields: string) =>
+        q(`INSERT INTO alerts (child_id, session_id, type, status, delivered_at, acked_at) VALUES ($1, $2, 'OUT_OF_AREA', ${fields})`, [child, session]);
+      await expect(set("'ACKED', now(), NULL")).rejects.toMatchObject(CHECK);
+      await expect(set("'ACKED', NULL, now()")).rejects.toMatchObject(CHECK);
+      await expect(set("'DELIVERED', NULL, NULL")).rejects.toMatchObject(CHECK);
+      await expect(set("'ACKED', now(), now()")).resolves.toBeDefined();
+    });
+
+    it("rejects a decision from another session of the same child", async () => {
+      const child = await newChild();
+      const old = await openSession(child);
+      const oldDecision = (await decision(child, old, null, null, "UNKNOWN", [null, null, null])).rows[0].id;
+      await q("UPDATE monitoring_sessions SET stopped_at = now() WHERE id = $1", [old]);
+      const current = await openSession(child);
+      await expect(
+        q("INSERT INTO alerts (child_id, session_id, decision_id, type) VALUES ($1, $2, $3, 'MONITORING_FAULT')", [child, current, oldDecision]),
+      ).rejects.toMatchObject(FOREIGN_KEY);
     });
 
     it("rejects a session of another child", async () => {
