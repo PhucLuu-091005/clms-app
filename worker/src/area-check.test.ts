@@ -45,18 +45,28 @@ afterEach(() => vi.unstubAllEnvs());
 describe("createAreaCheck", () => {
   it("returns the agreed result and the three votes", async () => {
     const check = makeCheck();
-    expect(await check.check(inside, area)).toEqual({ result: "INSIDE", votes: { A: "INSIDE", B: "INSIDE", C: "INSIDE" } });
+    expect(await check.check(inside, area)).toEqual({
+      result: "INSIDE",
+      votes: { A: "INSIDE", B: "INSIDE", C: "INSIDE" },
+      events: [],
+    });
     expect(await check.check(outside, area)).toEqual({
       result: "OUTSIDE",
       votes: { A: "OUTSIDE", B: "OUTSIDE", C: "OUTSIDE" },
+      events: [],
     });
   });
 
   it("AC1: a hanging checker gives TIMEOUT and the majority of the other two still decides", async () => {
     stubs.B.handle = hang;
     const decision = await makeCheck().check(inside, area);
-    expect(decision).toEqual({ result: "INSIDE", votes: { A: "INSIDE", B: "TIMEOUT", C: "INSIDE" } });
-    expect(events).toEqual([{ checker: "B", kind: "TIMEOUT", detail: "1 in a row" }]);
+    expect(decision).toEqual({
+      result: "INSIDE",
+      votes: { A: "INSIDE", B: "TIMEOUT", C: "INSIDE" },
+      events: [{ checker: "B", kind: "TIMEOUT", detail: "1 in a row" }],
+    });
+    // The worker stores a check's events with its decision id, so record() must not store them a second time.
+    expect(events).toEqual([]);
   });
 
   it("AC5: no majority gives UNKNOWN with a MONITORING_FAULT alert, never INSIDE", async () => {
@@ -67,17 +77,26 @@ describe("createAreaCheck", () => {
       reason: "NO_MAJORITY",
       alert: "MONITORING_FAULT",
       votes: { A: "TIMEOUT", B: "INSIDE", C: "OUTSIDE" },
+      events: [{ checker: "A", kind: "TIMEOUT", detail: "1 in a row" }],
     });
   });
 
   it("AC4: three faulty cycles isolate a checker, it is not called, then a passing probe readmits it", async () => {
     const check = makeCheck({ timeoutMs: 150 });
     stubs.B.handle = hang;
-    for (let i = 0; i < 3; i++) expect((await check.check(inside, area)).votes.B).toBe("TIMEOUT");
-    expect(events.at(-1)).toMatchObject({ checker: "B", kind: "ISOLATED" });
+    let last;
+    for (let i = 0; i < 3; i++) {
+      last = await check.check(inside, area);
+      expect(last.votes.B).toBe("TIMEOUT");
+    }
+    expect(last!.events.at(-1)).toMatchObject({ checker: "B", kind: "ISOLATED" });
 
     stubs.B.hits.length = 0;
-    expect(await check.check(inside, area)).toEqual({ result: "INSIDE", votes: { A: "INSIDE", B: "ISOLATED", C: "INSIDE" } });
+    expect(await check.check(inside, area)).toEqual({
+      result: "INSIDE",
+      votes: { A: "INSIDE", B: "ISOLATED", C: "INSIDE" },
+      events: [],
+    });
     expect(stubs.B.hits).toEqual([]);
 
     stubs.B.handle = correct;
@@ -111,6 +130,7 @@ describe("createAreaCheck", () => {
       reason: "NO_MAJORITY",
       alert: "MONITORING_FAULT",
       votes: { A: "ISOLATED", B: "ISOLATED", C: "INSIDE" },
+      events: [],
     });
   });
 
@@ -135,7 +155,7 @@ describe("createAreaCheck", () => {
       stubs.B.handle = answer("OUTSIDE");
       const check = makeCheck({ timeoutMs: 150, record });
       for (let i = 0; i < 3; i++) {
-        expect(await check.check(inside, area)).toEqual({ result: "INSIDE", votes: { A: "INSIDE", B: "OUTSIDE", C: "INSIDE" } });
+        expect(await check.check(inside, area)).toMatchObject({ result: "INSIDE", votes: { A: "INSIDE", B: "OUTSIDE", C: "INSIDE" } });
       }
       expect(check.faults.isolated()).toEqual(new Set(["B"]));
       clock += 30_000;

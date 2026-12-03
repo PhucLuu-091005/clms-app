@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import pg from "pg";
 // Node runs this file directly (type stripping), so relative imports need the .ts extension.
+import { startAlertPush } from "./alert-push.ts";
 import { fail, privateAuthRoutes, publicAuthRoutes, requireAuth } from "./auth.ts";
 import { childRoutes } from "./children.ts";
 import { createRealtime, type Realtime } from "./realtime.ts";
@@ -80,8 +81,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT ?? 3000);
   const realtime = createRealtime(pool, jwtSecret);
   await startServer(pool, port, jwtSecret, realtime);
+  const alertPush = startAlertPush(databaseUrl, pool, realtime);
   // PID 1 gets no default SIGTERM action, so without this docker stop waits for SIGKILL.
   // io.close() also closes the HTTP server and drops open sockets, which server.close() alone would wait for.
-  process.on("SIGTERM", () => void realtime.io.close(() => void pool.end()));
+  process.on("SIGTERM", () => void alertPush.close().then(() => realtime.io.close(() => void pool.end())));
   console.log(`server listening on ${port}`);
 }

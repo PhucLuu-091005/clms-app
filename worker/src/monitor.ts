@@ -1,0 +1,131 @@
+import type pg from "pg";
+import type { CheckArea, CheckPoint } from "../../shared/src/checker.ts";
+import type { AreaDecision } from "./area-check.ts";
+import { gateFix, type Fix } from "./fix-validation.ts";
+import { writeDecision, type DecisionWrite } from "./outbox.ts";
+
+// CM-54 §2.
+export const CYCLE_MS = 5000;
+const LEASE_S = 15;
+// The adapter itself answers within 600 ms.
+const ADAPTER_TIMEOUT_MS = 1000;
+
+export interface MonitorOptions {
+  pool: pg.Pool;
+  workerId: string;
+  areaCheck: { check(point: CheckPoint, area: CheckArea): Promise<AreaDecision> };
+  fetchFix: (deviceId: string) => Promise<unknown>;
+  now?: () => number;
+}
+
+interface Watched {
+  session_id: string;
+  child_id: string;
+  external_id: string;
+  area_id: string;
+  kind: "circle" | "quad";
+  center_lat: number;
+  center_lon: number;
+  radius_m: number;
+  quad_lat: number[];
+  quad_lon: number[];
+}
+
+type Verdict = Pick<DecisionWrite, "fix" | "result" | "votes" | "reason" | "alert" | "events">;
+
+const WATCHED = `
+  SELECT s.id AS session_id, s.child_id, d.external_id, a.id AS area_id,
+         a.kind, a.center_lat, a.center_lon, a.radius_m, a.quad_lat, a.quad_lon
+  FROM monitoring_sessions s
+  JOIN devices d ON d.child_id = s.child_id
+  JOIN areas a ON a.child_id = s.child_id AND a.active
+  WHERE s.stopped_at IS NULL`;
+
+// Succeeds only on an expired lease or our own; a takeover takes the new token from the sequence (FT-2).
+const ACQUIRE = `
+  INSERT INTO worker_leases (child_id, worker_id, expires_at) VALUES ($1, $2, now() + make_interval(secs => ${LEASE_S}))
+  ON CONFLICT (child_id) DO UPDATE SET
+    worker_id = EXCLUDED.worker_id,
+    expires_at = EXCLUDED.expires_at,
+    token = CASE WHEN worker_leases.worker_id = EXCLUDED.worker_id AND worker_leases.expires_at > now()
+                 THEN worker_leases.token ELSE EXCLUDED.token END
+  WHERE worker_leases.worker_id = EXCLUDED.worker_id OR worker_leases.expires_at <= now()
+  RETURNING token`;
+
+export function adapterFetch(baseUrl: string) {
+  return async (deviceId: string): Promise<unknown> => {
+    const res = await fetch(`${baseUrl}/fix/${encodeURIComponent(deviceId)}`, {
+      redirect: "error",
+      signal: AbortSignal.timeout(ADAPTER_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      await res.body?.cancel();
+      throw new Error(`gps-adapter answered ${res.status}`);
+    }
+    return res.json();
+  };
+}
+
+const toCheckArea = (w: Watched): CheckArea =>
+  w.kind === "circle"
+    ? { kind: "circle", center: { lat: w.center_lat, lon: w.center_lon }, radius_m: w.radius_m }
+    : { kind: "quad", corners: w.quad_lat.map((lat, i) => ({ lat, lon: w.quad_lon[i]! })) as [CheckPoint, CheckPoint, CheckPoint, CheckPoint] };
+
+export function createMonitor({ pool, workerId, areaCheck, fetchFix, now = Date.now }: MonitorOptions) {
+  async function decide(w: Watched): Promise<Verdict> {
+    const last = await pool.query(
+      "SELECT lat, lon, recorded_at FROM location_fixes WHERE child_id = $1 ORDER BY recorded_at DESC LIMIT 1",
+      [w.child_id],
+    );
+    const row = last.rows[0];
+    const previous: Fix | undefined = row && { device_id: w.external_id, lat: row.lat, lon: row.lon, recorded_at: row.recorded_at.toISOString() };
+    const response = (await fetchFix(w.external_id)) as Parameters<typeof gateFix>[0];
+    const gate = gateFix(response, { deviceId: w.external_id, now: now(), previous });
+    if (!gate.ok) return { fix: null, result: "UNKNOWN", votes: null, reason: gate.decision.reason, alert: null, events: [] };
+    const d = await areaCheck.check({ lat: gate.fix.lat, lon: gate.fix.lon }, toCheckArea(w));
+    const fault = d.result === "UNKNOWN" ? d : null;
+    return { fix: gate.fix, result: d.result, votes: d.votes, reason: fault?.reason ?? null, alert: fault?.alert ?? null, events: d.events };
+  }
+
+  async function cycle(w: Watched): Promise<void> {
+    const start = performance.now();
+    const token: string | undefined = (await pool.query(ACQUIRE, [w.child_id, workerId])).rows[0]?.token;
+    if (!token) return;
+    let verdict: Verdict;
+    try {
+      verdict = await decide(w);
+    } catch (err) {
+      console.error(`monitor cycle for child ${w.child_id} failed:`, err);
+      verdict = { fix: null, result: "UNKNOWN", votes: null, reason: "EXCEPTION", alert: "MONITORING_FAULT", events: [] };
+    }
+    const latencyMs = performance.now() - start;
+    const client = await pool.connect();
+    // A checked-out client has no pool listener; an unheard 'error' on a lost connection would kill the worker.
+    // Removed before release: the pool reuses the client, so a kept listener would pile up every cycle.
+    const onError = (err: Error) => console.error("decision client:", err.message);
+    client.on("error", onError);
+    let failure: Error | undefined;
+    try {
+      await writeDecision(client, { ...verdict, childId: w.child_id, sessionId: w.session_id, areaId: w.area_id, workerId, token, latencyMs });
+    } catch (err) {
+      failure = err as Error;
+      throw err;
+    } finally {
+      client.off("error", onError);
+      client.release(failure);
+    }
+  }
+
+  return {
+    async tick(): Promise<void> {
+      await pool.query(
+        "INSERT INTO heartbeats (component) VALUES ($1) ON CONFLICT (component) DO UPDATE SET beat_at = now()",
+        [`worker:${workerId}`],
+      );
+      const { rows } = await pool.query<Watched>(WATCHED);
+      for (const r of await Promise.allSettled(rows.map(cycle))) {
+        if (r.status === "rejected") console.error("monitor cycle failed:", r.reason);
+      }
+    },
+  };
+}
