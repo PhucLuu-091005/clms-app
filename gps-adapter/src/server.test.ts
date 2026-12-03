@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -15,11 +16,18 @@ async function adapter(cloudUrl: string) {
     server.closeAllConnections();
     server.close();
   });
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return async (path: string) => {
-    const res = await fetch(base + path);
-    return { status: res.status, body: (await res.json()) as FixResult & { circuit?: string } };
-  };
+  const { port } = server.address() as AddressInfo;
+  // node:http sends the path as written; fetch would resolve "." and ".." segments first.
+  return (path: string) =>
+    new Promise<{ status: number; body: FixResult & { circuit?: string } }>((resolve, reject) => {
+      http
+        .get({ host: "127.0.0.1", port, path }, (res) => {
+          let text = "";
+          res.setEncoding("utf8").on("data", (c) => (text += c));
+          res.on("end", () => resolve({ status: res.statusCode!, body: JSON.parse(text) }));
+        })
+        .on("error", reject);
+    });
 }
 
 describe("GET /fix/:deviceId", () => {
@@ -67,10 +75,27 @@ describe("other routes", () => {
     expect(await get("/health")).toEqual({ status: 200, body: { status: "ok", circuit: "closed" } });
   });
 
-  it("answers 404 for an unknown route and 400 for a bad device id", async () => {
+  it("answers 404 for an unknown route", async () => {
     const get = await adapter("http://127.0.0.1:1");
     expect((await get("/fix")).status).toBe(404);
-    expect((await get("/fix/%E0%A4%A")).status).toBe(400);
+    expect((await get("/fix/a/b")).status).toBe(404);
+  });
+
+  it.each([".", "..", "%2E", "%2E%2E", "%E0%A4%A", "a%20b", "a%2Fb", "k".repeat(65)])(
+    "answers 400 for the device id %s without calling gps-cloud",
+    async (id) => {
+      const cloud = await fakeCloud((_n, res) => json(res, 200, FIX));
+      const { status, body } = await (await adapter(cloud.url))(`/fix/${id}`);
+      expect(status).toBe(400);
+      expect(body).toEqual({ error: "BAD_DEVICE_ID" });
+      expect(cloud.hits).toBe(0);
+    },
+  );
+
+  it("accepts letters, digits, dot, dash and underscore up to 64 characters", async () => {
+    const id = `Kid_1.a-${"k".repeat(56)}`;
+    const cloud = await fakeCloud((_n, res) => json(res, 200, { ...FIX, device_id: id }));
+    expect((await (await adapter(cloud.url))(`/fix/${id}`)).body.status).toBe("OK");
   });
 });
 
@@ -79,12 +104,15 @@ describe("process lifecycle", () => {
   const exit = (child: ReturnType<typeof spawn>) =>
     new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
 
-  it("refuses to start without GPS_CLOUD_URL", async () => {
-    const env: NodeJS.ProcessEnv = { ...process.env, PORT: "0" };
-    delete env.GPS_CLOUD_URL;
+  it.each([undefined, "", "gps-cloud:3200", "ftp://gps-cloud", "not a url"])(
+    "refuses to start with GPS_CLOUD_URL=%s",
+    async (cloudUrl) => {
+    const env: NodeJS.ProcessEnv = { ...process.env, PORT: "0", GPS_CLOUD_URL: cloudUrl };
+    if (cloudUrl === undefined) delete env.GPS_CLOUD_URL;
     const child = spawn(process.execPath, [entry], { env, stdio: "ignore" });
     expect(await exit(child)).toEqual({ code: 2, signal: null });
-  });
+    },
+  );
 
   it("exits 0 on SIGTERM", async () => {
     const env = { ...process.env, GPS_CLOUD_URL: "http://127.0.0.1:1", PORT: "0" };
