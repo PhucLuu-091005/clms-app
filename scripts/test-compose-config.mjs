@@ -54,3 +54,11 @@ test("checkers, worker and notifier publish no port and have a healthcheck", () 
     assert.match(service, /restart: unless-stopped/, name);
   }
 });
+
+// A first tick against checkers that are not up yet gives TIMEOUT votes and isolates them for 30 s.
+test("the worker waits for healthy checkers", () => {
+  const service = read("docker-compose.yml").split(/^  worker:\n/m)[1].split(/\n\n/)[0];
+  for (const name of ["checker-a", "checker-b", "checker-c"]) {
+    assert.match(service, new RegExp(`${name}: \\{ condition: service_healthy \\}`), name);
+  }
+});
