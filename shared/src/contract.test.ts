@@ -107,6 +107,12 @@ describe("docs/openapi.yaml", () => {
     expect(schemas.Credentials.properties.password.maxLength).toBe(72);
   });
 
+  it("limits the child name and the device id", async () => {
+    const { schemas } = (await load("docs/openapi.yaml")).components;
+    expect(schemas.CreateChildRequest.properties.name.maxLength).toBe(100);
+    expect(schemas.LinkDeviceRequest.properties.external_id).toMatchObject({ maxLength: 64, pattern: "^[A-Za-z0-9._-]+$" });
+  });
+
   it("has a schema for every type in shared/src/api.ts and the reverse", async () => {
     const { schemas } = (await load("docs/openapi.yaml")).components;
     expect(exportedTypes("shared/src/api.ts").sort()).toEqual(Object.keys(schemas).sort());

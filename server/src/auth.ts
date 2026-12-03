@@ -10,7 +10,7 @@ const cookieOptions = { httpOnly: true, secure: true, sameSite: "strict", path: 
 // An unknown email still costs one bcrypt compare, so timing does not reveal which emails exist.
 const DUMMY_HASH = bcrypt.hashSync(randomUUID(), 10);
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function fail(res: express.Response, status: number, code: string, message: string): void {
   res.status(status).json({ code, message });
