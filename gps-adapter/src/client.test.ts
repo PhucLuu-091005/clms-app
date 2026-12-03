@@ -1,34 +1,10 @@
-import http from "node:http";
-import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import type http from "node:http";
+import { describe, expect, it } from "vitest";
 import { fetchFix } from "./client.ts";
+import { fakeCloud, json } from "./fake-cloud.ts";
 
 const FIX = { device_id: "kid-1", lat: 10.77, lon: 106.66, recorded_at: "2026-12-03T01:02:03Z" };
 
-const closers: Array<() => void> = [];
-afterEach(() => {
-  while (closers.length) closers.pop()!();
-});
-
-// `reply` runs once per upstream request; `n` counts from 1.
-async function fakeCloud(reply: (n: number, res: http.ServerResponse, req: http.IncomingMessage) => void) {
-  const fake = { url: "", hits: 0, paths: [] as string[] };
-  const server = http.createServer((req, res) => {
-    fake.paths.push(req.url ?? "");
-    reply(++fake.hits, res, req);
-  });
-  // Bound to 127.0.0.1, not "::": on macOS another process can hold 127.0.0.1 on the same port and answer instead.
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  closers.push(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  fake.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return fake;
-}
-
-const json = (res: http.ServerResponse, status: number, body: unknown) =>
-  res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
 const after = (ms: number, fn: () => void) => setTimeout(fn, ms).unref();
 
 async function timed(baseUrl: string, deviceId = "kid-1") {
