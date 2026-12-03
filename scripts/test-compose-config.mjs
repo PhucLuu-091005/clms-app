@@ -42,3 +42,14 @@ test("gps-cloud restarts and reads GPS_CLOUD_DEVICES from .env", () => {
   assert.match(service, /restart: unless-stopped/);
   assert.match(service, /GPS_CLOUD_DEVICES: "\$\{GPS_CLOUD_DEVICES:-phone-child-a=data\/exports\/child-a-synthetic\.csv,phone-child-b=data\/exports\/child-b-synthetic\.csv\}"/);
 });
+
+// Only the worker calls the checkers, and they have no login (D2-3).
+test("checkers A, B and C publish no port and have a healthcheck", () => {
+  const compose = read("docker-compose.yml");
+  for (const name of ["checker-a", "checker-b", "checker-c"]) {
+    const service = compose.split(new RegExp(`^  ${name}:\\n`, "m"))[1].split(/\n\n/)[0];
+    assert.doesNotMatch(service, /^\s+ports:/m, name);
+    assert.match(service, /healthcheck:/, name);
+    assert.match(service, /restart: unless-stopped/, name);
+  }
+});
