@@ -78,7 +78,7 @@ components:
       required: [request_id, spec_version, point, area]
       properties:
         request_id: { type: string }
-        spec_version: { type: integer, minimum: 1 }
+        spec_version: { type: integer, enum: [1] }
         point: { $ref: "#/components/schemas/CheckPoint" }
         area: { $ref: "#/components/schemas/CheckArea" }
     CheckResponse:
@@ -87,5 +87,5 @@ components:
       description: request_id and spec_version echo the request. A mismatch counts as INVALID.
       properties:
         request_id: { type: string }
-        spec_version: { type: integer, minimum: 1 }
+        spec_version: { type: integer, enum: [1] }
         result: { $ref: "#/components/schemas/CheckResult" }
