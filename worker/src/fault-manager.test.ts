@@ -9,9 +9,17 @@ function setup(probeResult: boolean | (() => Promise<boolean>) = true) {
   let clock = 1_000_000;
   const events: FaultEvent[] = [];
   const probe = vi.fn(typeof probeResult === "function" ? probeResult : async () => probeResult);
-  const fm = createFaultManager({ probe, now: () => clock, record: (e) => events.push(e) });
+  const recorded: FaultEvent[] = [];
+  const fm = createFaultManager({ probe, now: () => clock, record: (e) => (events.push(e), recorded.push(e)) });
+  // One list in event order, whether observe() returned an event or record() got it.
+  const observe = fm.observe;
+  fm.observe = (votes) => {
+    const out = observe(votes);
+    events.push(...out);
+    return out;
+  };
   const advance = (ms: number) => (clock += ms);
-  return { fm, events, probe, advance };
+  return { fm, events, recorded, probe, advance };
 }
 
 describe("fault manager", () => {
@@ -116,6 +124,13 @@ describe("fault manager", () => {
     release(true);
     await Promise.all([first, second]);
     expect(fm.isolated()).toEqual(new Set());
+  });
+
+  it("observe() returns its events and leaves record() to the probe events", () => {
+    const { fm, recorded } = setup();
+    expect(fm.observe({ ...OK, B: "TIMEOUT" })).toEqual([{ checker: "B", kind: "TIMEOUT", detail: "1 in a row" }]);
+    expect(fm.observe(OK)).toEqual([]);
+    expect(recorded).toEqual([]);
   });
 
   it("works without a record callback", () => {
