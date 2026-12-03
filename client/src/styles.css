@@ -1,0 +1,77 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: #1f2933;
+  background: #f4f7f6;
+}
+body {
+  margin: 0;
+}
+.card {
+  box-sizing: border-box;
+  max-width: 24rem;
+  margin: 2rem auto;
+  padding: 1.5rem;
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.08);
+}
+@media (max-width: 30rem) {
+  .card {
+    margin: 0;
+    min-height: 100vh;
+    border-radius: 0;
+    box-shadow: none;
+  }
+}
+h1 {
+  margin-top: 0;
+  font-size: 1.5rem;
+}
+label {
+  display: block;
+  margin-top: 1rem;
+  font-weight: 600;
+}
+input {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 0.25rem;
+  padding: 0.75rem;
+  font: inherit;
+  border: 1px solid #9aa5b1;
+  border-radius: 8px;
+}
+input[aria-invalid="true"] {
+  border-color: #b42318;
+}
+button {
+  width: 100%;
+  margin-top: 1.25rem;
+  padding: 0.75rem;
+  font: inherit;
+  font-weight: 600;
+  color: #fff;
+  background: #2f7d6d;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+:focus-visible {
+  outline: 3px solid #1d4ed8;
+  outline-offset: 2px;
+}
+.field-error,
+.form-error {
+  margin: 0.25rem 0 0;
+  font-size: 0.9rem;
+  color: #b42318;
+}
+.status {
+  text-align: center;
+  margin-top: 4rem;
+}
