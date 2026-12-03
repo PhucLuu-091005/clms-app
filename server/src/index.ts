@@ -14,19 +14,30 @@ export function createApp(pool: pg.Pool, jwtSecret: string): express.Express {
       res.status(503).json({ status: "error", db: "down" });
     }
   });
-  app.use(express.json());
   app.use(publicAuthRoutes(pool, jwtSecret));
   // Deny by default: every route mounted below this line needs a session.
-  app.use(requireAuth(jwtSecret));
+  // The body is parsed only after the session check, so an anonymous caller gets 401 and costs no parsing.
+  app.use(requireAuth(jwtSecret), express.json());
   app.use(privateAuthRoutes(pool));
+  app.use((_req, res) => fail(res, 404, "NOT_FOUND", "No such route"));
   // Express treats a handler as an error handler only when it declares 4 parameters.
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   app.use(((err, _req, res, _next) => {
-    if (err.type === "entity.parse.failed") return fail(res, 400, "VALIDATION", "body is not valid JSON");
+    if (err.type && err.status < 500) return fail(res, 400, "VALIDATION", err.message);
+    if (dbUnavailable(err)) return fail(res, 503, "DEGRADED", "The database is unavailable. Nothing changed.");
     console.error(err);
-    fail(res, 503, "DEGRADED", "The service cannot answer now. Nothing changed.");
+    fail(res, 500, "INTERNAL", "Internal error");
   }) as express.ErrorRequestHandler);
   return app;
+}
+
+// pg reports a lost or slow database as a socket error, SQLSTATE class 08 or 57P0x, read-only 25006
+// (a replica after failover), or a plain timeout Error without a code.
+function dbUnavailable(err: { code?: unknown; message?: unknown }): boolean {
+  return (
+    /^(ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|08|57P0|25006)/.test(String(err.code ?? "")) ||
+    /timeout|Connection terminated/i.test(String(err.message ?? ""))
+  );
 }
 
 // query_timeout covers a hung DB; connectionTimeoutMillis alone covers only connect and pool wait.

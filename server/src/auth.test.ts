@@ -4,14 +4,21 @@ import { fileURLToPath } from "node:url";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startServer } from "./index.js";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createApp } from "./index.js";
 import { migrate, seed } from "./db/migrate.js";
 import { freshDatabase, testDatabaseUrl } from "./db/test-db.js";
 
 const SECRET = "test-secret-test-secret-test-secret-0123";
 const SEED = { email: "parent.a@clms.test", password: "Clms-demo-2026" };
 const SEED_ID = "00000000-0000-4000-8000-0000000000a1";
+
+// Bound to 127.0.0.1, not "::": on macOS another process can hold 127.0.0.1 on the same port and answer instead.
+function listen(pool: pg.Pool): Promise<import("node:http").Server> {
+  return new Promise((resolve) => {
+    const server = createApp(pool, SECRET).listen(0, "127.0.0.1", () => resolve(server));
+  });
+}
 
 describe.skipIf(!testDatabaseUrl)("auth API", () => {
   let db: Awaited<ReturnType<typeof freshDatabase>>;
@@ -24,7 +31,7 @@ describe.skipIf(!testDatabaseUrl)("auth API", () => {
     await migrate(db.client);
     await seed(db.client);
     pool = new pg.Pool({ connectionString: db.url });
-    server = await startServer(pool, 0, SECRET);
+    server = await listen(pool);
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   });
   afterAll(async () => {
@@ -64,6 +71,18 @@ describe.skipIf(!testDatabaseUrl)("auth API", () => {
       ["garbage", "clms_session=not-a-jwt"],
     ])("GET /auth/me with a %s token", async (_label, cookie) => {
       const res = await call("GET", "/auth/me", { cookie });
+      expect(res.status).toBe(401);
+      expect(await res.json()).toMatchObject({ code: "UNAUTHORIZED" });
+    });
+
+    it("GET /auth/me with a signed token whose sub is not a UUID", async () => {
+      const res = await call("GET", "/auth/me", { cookie: tokenCookie({ sub: "abc" }) });
+      expect(res.status).toBe(401);
+      expect(await res.json()).toMatchObject({ code: "UNAUTHORIZED" });
+    });
+
+    it("answers 401 before parsing the body of a protected route", async () => {
+      const res = await call("POST", "/children", { raw: "{bad" });
       expect(res.status).toBe(401);
       expect(await res.json()).toMatchObject({ code: "UNAUTHORIZED" });
     });
@@ -143,6 +162,27 @@ describe.skipIf(!testDatabaseUrl)("auth API", () => {
       expect(await res.json()).toEqual({ code: "VALIDATION", message: expect.any(String) });
     });
 
+    it("answers a JSON 404 NOT_FOUND for an unknown route with a session", async () => {
+      const cookie = sessionOf(await call("POST", "/auth/login", { body: SEED }));
+      const res = await call("GET", "/nope", { cookie });
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ code: "NOT_FOUND", message: expect.any(String) });
+    });
+
+    it("answers 400 VALIDATION for a body over the size limit", async () => {
+      const res = await call("POST", "/auth/login", { body: { ...SEED, pad: "x".repeat(200_000) } });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: "VALIDATION" });
+    });
+
+    it.each(["/auth/login", "/auth/register"])("%s rejects a long dotted email fast (no ReDoS)", async (path) => {
+      const started = performance.now();
+      const res = await call("POST", path, { body: { email: `a@${".".repeat(90_000)}@`, password: "Fresh-pass-2026" } });
+      expect(performance.now() - started).toBeLessThan(100);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: "VALIDATION" });
+    });
+
     it("login with malformed JSON answers 400 VALIDATION", async () => {
       const res = await call("POST", "/auth/login", { raw: "{bad" });
       expect(res.status).toBe(400);
@@ -188,6 +228,7 @@ describe.skipIf(!testDatabaseUrl)("auth API", () => {
       ["a bad email", { email: "a@b", password: "Fresh-pass-2026" }],
       ["a 7-char password", { email: "v1@clms.test", password: "1234567" }],
       ["a 73-char password", { email: "v2@clms.test", password: "x".repeat(73) }],
+      ["a password over 72 UTF-8 bytes", { email: "v4@clms.test", password: "é".repeat(36) + "AAAAAAAA" }],
       ["a missing email", { password: "Fresh-pass-2026" }],
       ["a missing password", { email: "v3@clms.test" }],
       ["an array body", [1, 2]],
@@ -207,6 +248,57 @@ describe.skipIf(!testDatabaseUrl)("auth API", () => {
       expect(res.status).toBe(400);
       expect(await res.json()).toMatchObject({ code: "VALIDATION" });
     });
+  });
+});
+
+describe("error mapping", () => {
+  async function loginWith(pool: unknown) {
+    const server = await listen(pool as pg.Pool);
+    try {
+      const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/auth/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(SEED),
+      });
+      return { status: res.status, text: await res.text() };
+    } finally {
+      server.close();
+    }
+  }
+  const throwing = (err: unknown) => ({ query: async () => Promise.reject(err) });
+  const withCode = (message: string, code: string) => Object.assign(new Error(message), { code });
+
+  it.each([
+    ["connection refused", withCode("connect ECONNREFUSED 10.0.0.1:5432", "ECONNREFUSED")],
+    ["pool connect timeout", new Error("timeout exceeded when trying to connect")],
+    ["query timeout", new Error("Query read timeout")],
+    ["connection lost", new Error("Connection terminated unexpectedly")],
+    ["admin shutdown", withCode("terminating connection due to administrator command", "57P01")],
+    ["read-only replica", withCode("cannot execute INSERT in a read-only transaction", "25006")],
+  ])("answers 503 DEGRADED when the database is unavailable (%s)", async (_label, err) => {
+    const { status, text } = await loginWith(throwing(err));
+    expect(status).toBe(503);
+    expect(JSON.parse(text)).toMatchObject({ code: "DEGRADED" });
+  });
+
+  it.each([
+    ["a programming bug", new TypeError("secret-internal-detail")],
+    ["a SQL error", withCode("secret-internal-detail", "22P02")],
+  ])("answers a generic 500 INTERNAL for %s", async (_label, err) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { status, text } = await loginWith(throwing(err));
+    expect(status).toBe(500);
+    expect(JSON.parse(text)).toEqual({ code: "INTERNAL", message: expect.any(String) });
+    expect(text).not.toContain("secret-internal-detail");
+  });
+
+  it("answers 503 DEGRADED through a real pool to an unreachable database", async () => {
+    const pool = new pg.Pool({ connectionString: "postgres://x:x@127.0.0.1:1/x", connectionTimeoutMillis: 1000 });
+    try {
+      expect((await loginWith(pool)).status).toBe(503);
+    } finally {
+      await pool.end();
+    }
   });
 });
 
