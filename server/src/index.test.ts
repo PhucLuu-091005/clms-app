@@ -1,7 +1,9 @@
+import { spawn } from "node:child_process";
 import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { afterEach, describe, expect, it } from "vitest";
-import { startServer } from "./index.js";
+import { createPool, startServer } from "./index.js";
 import { testDatabaseUrl } from "./db/test-db.js";
 
 const closers: Array<() => Promise<void>> = [];
@@ -31,5 +33,26 @@ describe("GET /health", () => {
       status: 503,
       body: { status: "error", db: "down" },
     });
+  });
+});
+
+describe("process lifecycle", () => {
+  it("exits 0 on SIGTERM", async () => {
+    const child = spawn(process.execPath, [fileURLToPath(new URL("./index.ts", import.meta.url))], {
+      env: { ...process.env, DATABASE_URL: "postgres://x:x@127.0.0.1:1/x", PORT: "0" },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    await new Promise((resolve) => child.stdout.once("data", resolve));
+    const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
+    child.kill("SIGTERM");
+    expect(await exited).toEqual({ code: 0, signal: null });
+  });
+
+  it.skipIf(!testDatabaseUrl)("a hung query rejects within the pool query timeout", async () => {
+    const pool = createPool(testDatabaseUrl!);
+    closers.push(() => pool.end());
+    const started = Date.now();
+    await expect(pool.query("SELECT pg_sleep(10)")).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(4000);
   });
 });

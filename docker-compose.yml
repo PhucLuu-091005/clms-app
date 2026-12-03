@@ -1,6 +1,7 @@
 name: clms
 
 x-server: &server
+  image: clms-server
   build: { context: ., dockerfile: Dockerfile }
   environment:
     DATABASE_URL: postgres://clms:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/clms
@@ -15,7 +16,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     volumes: [dbdata:/var/lib/postgresql/data]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U clms -d clms"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U clms -d clms"]
       interval: 3s
       timeout: 3s
       retries: 20
