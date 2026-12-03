@@ -28,6 +28,17 @@ const EPISODES = {
   FAULT: { open: "MONITORING_FAULT", close: [] },
 };
 
+async function insertFaults(client: pg.ClientBase, events: FaultEvent[], decisionId: string | null): Promise<void> {
+  for (const e of events) {
+    await client.query("INSERT INTO checker_faults (checker, kind, decision_id, detail) VALUES ($1, $2, $3, $4)", [
+      e.checker,
+      e.kind,
+      decisionId,
+      e.detail,
+    ]);
+  }
+}
+
 // The decision and its alert commit together (FT-10), so a crash after commit still leaves the alert to send.
 // Returns the decision id, or null when the write is refused.
 export async function writeDecision(client: pg.ClientBase, w: DecisionWrite): Promise<string | null> {
@@ -48,26 +59,35 @@ export async function writeDecision(client: pg.ClientBase, w: DecisionWrite): Pr
     if (refusal) {
       await client.query("ROLLBACK");
       console.warn(`decision refused for child ${w.childId}: ${refusal}`);
+      // The checker faults happened whatever became of the decision.
+      await insertFaults(client, w.events, null);
       return null;
     }
 
+    let { result, reason, alert } = w;
     let fixId: string | null = null;
     if (w.fix) {
-      const fix = await client.query(
+      const inserted = await client.query(
         `INSERT INTO location_fixes (child_id, lat, lon, recorded_at) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (child_id, recorded_at) DO UPDATE SET child_id = EXCLUDED.child_id RETURNING id`,
+         ON CONFLICT (child_id, recorded_at) DO NOTHING RETURNING id, lat, lon`,
         [w.childId, w.fix.lat, w.fix.lon, w.fix.recorded_at],
       );
-      fixId = fix.rows[0].id;
+      const stored =
+        inserted.rows[0] ??
+        (await client.query("SELECT id, lat, lon FROM location_fixes WHERE child_id = $1 AND recorded_at = $2", [w.childId, w.fix.recorded_at]))
+          .rows[0];
+      // SAF-1: the decision must point at the position the checkers saw, so a stored fix with other coordinates voids it.
+      if (stored.lat === w.fix.lat && stored.lon === w.fix.lon) fixId = stored.id;
+      else [result, reason, alert] = ["UNKNOWN", "FIX_CONFLICT", null];
     }
     const decision = await client.query(
       `INSERT INTO decisions (child_id, session_id, area_id, fix_id, result, vote_a, vote_b, vote_c, reason, latency_ms, lease_token)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
-      [w.childId, w.sessionId, w.areaId, fixId, w.result, w.votes?.A, w.votes?.B, w.votes?.C, w.reason, Math.round(w.latencyMs), w.token],
+      [w.childId, w.sessionId, w.areaId, fixId, result, w.votes?.A, w.votes?.B, w.votes?.C, reason, Math.round(w.latencyMs), w.token],
     );
     const decisionId: string = decision.rows[0].id;
 
-    const key = w.result !== "UNKNOWN" ? w.result : w.alert ? "FAULT" : null;
+    const key = result !== "UNKNOWN" ? result : alert ? "FAULT" : null;
     const episode = key ? EPISODES[key] : undefined;
     if (episode?.close.length) {
       await client.query("UPDATE alerts SET closed_at = now() WHERE session_id = $1 AND type = ANY($2) AND closed_at IS NULL", [
@@ -81,14 +101,7 @@ export async function writeDecision(client: pg.ClientBase, w: DecisionWrite): Pr
         [w.childId, w.sessionId, decisionId, episode.open],
       );
     }
-    for (const e of w.events) {
-      await client.query("INSERT INTO checker_faults (checker, kind, decision_id, detail) VALUES ($1, $2, $3, $4)", [
-        e.checker,
-        e.kind,
-        decisionId,
-        e.detail,
-      ]);
-    }
+    await insertFaults(client, w.events, decisionId);
     await client.query("COMMIT");
     return decisionId;
   } catch (err) {

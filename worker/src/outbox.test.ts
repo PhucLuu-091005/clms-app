@@ -82,6 +82,19 @@ describe.skipIf(!testDatabaseUrl)("writeDecision", () => {
     expect(await count(pool, "decisions WHERE fix_id IS NOT NULL")).toBe(2);
   });
 
+  it("SAF-1: a fix with a stored timestamp but other coordinates gives UNKNOWN FIX_CONFLICT, no fix and no alert", async () => {
+    const f = fix();
+    await write({ fix: f, result: "INSIDE", votes: votes("INSIDE"), reason: null });
+    await write({ fix: { ...f, lat: f.lat + 0.01 }, result: "OUTSIDE", votes: votes("OUTSIDE"), reason: null });
+    expect((await pool.query("SELECT result, reason, fix_id FROM decisions ORDER BY id")).rows[1]).toEqual({
+      result: "UNKNOWN",
+      reason: "FIX_CONFLICT",
+      fix_id: null,
+    });
+    expect(await count(pool, "location_fixes")).toBe(1);
+    expect(await alerts()).toEqual([]);
+  });
+
   it("CM-34 AC6: outside for 10 cycles gives exactly 1 alert; back inside closes it; leaving again gives a 2nd", async () => {
     const first = await outside();
     for (let i = 0; i < 9; i++) await outside();
@@ -147,6 +160,16 @@ describe.skipIf(!testDatabaseUrl)("writeDecision", () => {
     it("CM-34 AC5: on a stopped session", async () => {
       await pool.query("UPDATE monitoring_sessions SET stopped_at = now()");
       expect(await outside()).toBeNull();
+      await nothingWritten();
+    });
+
+    it("but keeps the check's fault events with decision_id NULL", async () => {
+      await pool.query("UPDATE monitoring_sessions SET stopped_at = now()");
+      const events = [{ checker: "C" as const, kind: "TIMEOUT" as const, detail: "1 in a row" }];
+      expect(await write({ fix: fix(), result: "INSIDE", votes: votes("INSIDE"), reason: null, events })).toBeNull();
+      expect((await pool.query("SELECT checker, kind, decision_id FROM checker_faults")).rows).toEqual([
+        { checker: "C", kind: "TIMEOUT", decision_id: null },
+      ]);
       await nothingWritten();
     });
 
