@@ -9,7 +9,9 @@ export type AckResult = { ok: true; alert: Alert } | { ok: false; error: ApiErro
 
 export interface ServerToClientEvents {
   "child:status": (payload: ChildEvent<ChildStatus>) => void;
-  "alert:new": (payload: Alert) => void;
+  // The client calls delivered() once it shows the alert. The server then sets DELIVERED and
+  // delivered_at, and stops the resend (CM-67).
+  "alert:new": (payload: Alert, delivered: () => void) => void;
   "alert:updated": (payload: Alert) => void;
   "monitoring:changed": (payload: ChildEvent<MonitoringState>) => void;
 }

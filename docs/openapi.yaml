@@ -5,7 +5,7 @@ info:
   description: >
     The reverse proxy adds the prefix /api, so paths here omit it. A parent logs in once and the
     server sets the httpOnly cookie clms_session. Another parent's child or alert answers 404, never
-    403, so ids do not leak (SEC-1). Every operation can also answer 429 (rate limit).
+    403, so ids do not leak (SEC-1). Every operation except GET /health can also answer 429 (rate limit).
 security:
   - cookieAuth: []
 paths:
@@ -23,6 +23,7 @@ paths:
         "400": { $ref: "#/components/responses/Invalid" }
         "409": { $ref: "#/components/responses/Conflict" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Degraded" }
   /auth/login:
     post:
       summary: Log in
@@ -84,6 +85,7 @@ paths:
         "400": { $ref: "#/components/responses/Invalid" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Degraded" }
   /children/{childId}:
     parameters: [{ $ref: "#/components/parameters/childId" }]
     get:
@@ -117,6 +119,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Degraded" }
   /children/{childId}/area:
     parameters: [{ $ref: "#/components/parameters/childId" }]
     get:
@@ -148,6 +151,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Degraded" }
   /children/{childId}/monitoring:
     parameters: [{ $ref: "#/components/parameters/childId" }]
     get:
@@ -215,13 +219,17 @@ paths:
         - { name: alertId, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
         "200":
-          description: The alert with status ACKED. Repeating the call changes nothing.
+          description: >
+            The alert with status ACKED. Acking a PENDING alert sets delivered_at to acked_at, because
+            the parent saw it. Repeating the call changes nothing.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Alert" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Degraded" }
   /health:
     get:
       summary: Server and database state
@@ -239,7 +247,11 @@ paths:
               schema: { $ref: "#/components/schemas/Health" }
 components:
   securitySchemes:
-    cookieAuth: { type: apiKey, in: cookie, name: clms_session }
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: clms_session
+      description: HttpOnly; Secure; SameSite=Strict. Set by register and login, cleared by logout.
   parameters:
     childId:
       { name: childId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -260,13 +272,13 @@ components:
       description: The resource does not exist or belongs to another parent
       content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
     Conflict:
-      description: The email or the device is already taken
+      description: The request conflicts with the current state (email or device taken, alert cancelled)
       content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
     TooManyRequests:
       description: Rate limit exceeded
       content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
     Degraded:
-      description: The database cannot write by majority, so nothing changed
+      description: The database cannot write by majority, so nothing changed (DEGRADED)
       content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
   schemas:
     ErrorCode:
@@ -284,7 +296,7 @@ components:
       required: [email, password]
       properties:
         email: { type: string, format: email }
-        password: { type: string, minLength: 8 }
+        password: { type: string, minLength: 8, maxLength: 72 }  # bcrypt ignores bytes after 72
     Parent:
       type: object
       required: [id, email]
@@ -351,8 +363,9 @@ components:
       properties:
         config_version: { type: integer, minimum: 0 }
         area:
-          nullable: true
-          allOf: [{ $ref: "#/components/schemas/Area" }]
+          anyOf:
+            - $ref: "#/components/schemas/Area"
+            - { type: object, nullable: true, enum: [null] }
     MonitoringState:
       type: object
       required: [enabled]
@@ -365,17 +378,35 @@ components:
       type: object
       required: [monitoring_enabled, decision, decided_at, fix, fix_recorded_at, fix_age_s, stale, reason]
       description: >
-        decision, fix and their times are null before the first decision. stale is true when the fix
-        is older than 60 s. reason says why a decision is UNKNOWN.
+        SAF-1: INSIDE or OUTSIDE needs monitoring_enabled true, stale false and a fix. Otherwise the
+        server sends UNKNOWN with a reason. decision, fix and their times are null before the first
+        decision. stale is true when the fix is older than 60 s.
       properties:
         monitoring_enabled: { type: boolean }
-        decision: { nullable: true, allOf: [{ $ref: "#/components/schemas/DecisionResult" }] }
+        decision: { type: string, nullable: true, enum: [INSIDE, OUTSIDE, UNKNOWN, null] }
         decided_at: { type: string, format: date-time, nullable: true }
-        fix: { nullable: true, allOf: [{ $ref: "#/components/schemas/Point" }] }
+        fix:
+          anyOf:
+            - $ref: "#/components/schemas/Point"
+            - { type: object, nullable: true, enum: [null] }
         fix_recorded_at: { type: string, format: date-time, nullable: true }
         fix_age_s: { type: integer, minimum: 0, nullable: true }
         stale: { type: boolean }
-        reason: { type: string, nullable: true }
+        reason:
+          type: string
+          nullable: true
+          enum: [STALE_FIX, GPS_UNAVAILABLE, INVALID_FIX, NO_MAJORITY, NO_AREA, MONITORING_OFF, null]
+      anyOf:
+        - properties:
+            decision: { enum: [UNKNOWN] }
+            reason: { type: string }
+        - properties:
+            decision: { type: string, nullable: true, enum: [null] }
+        - properties:
+            decision: { enum: [INSIDE, OUTSIDE] }
+            monitoring_enabled: { enum: [true] }
+            stale: { enum: [false] }
+            fix: { type: object }
     AlertType:
       type: string
       enum: [OUT_OF_AREA, SIGNAL_LOST, MONITORING_FAULT]

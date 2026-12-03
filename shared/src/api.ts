@@ -25,7 +25,7 @@ export interface ChildStatus {
   fix_recorded_at: string | null;
   fix_age_s: number | null;
   stale: boolean;
-  reason: string | null;
+  reason: "STALE_FIX" | "GPS_UNAVAILABLE" | "INVALID_FIX" | "NO_MAJORITY" | "NO_AREA" | "MONITORING_OFF" | null;
 }
 export type AlertType = "OUT_OF_AREA" | "SIGNAL_LOST" | "MONITORING_FAULT";
 export type AlertStatus = "PENDING" | "DELIVERED" | "ACKED" | "CANCELLED";

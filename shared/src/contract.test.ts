@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import SwaggerParser from "@apidevtools/swagger-parser";
+import { Ajv } from "ajv";
 import { describe, expect, it } from "vitest";
+import type { Alert, AreaConfig, ChildStatus } from "./api.js";
 
 const root = new URL("../../", import.meta.url);
 const path = (p: string) => fileURLToPath(new URL(p, root));
@@ -36,6 +38,23 @@ describe("docs/openapi.yaml", () => {
     );
   });
 
+  it("documents 429 on every operation except /health and 503 on every database write", async () => {
+    const { paths } = await load("docs/openapi.yaml");
+    for (const [p, item] of Object.entries(paths)) {
+      for (const [method, op] of Object.entries(item).filter(([k]) => k !== "parameters")) {
+        const codes = Object.keys(op.responses);
+        if (p !== "/health") expect(codes, `${method} ${p}`).toContain("429");
+        const writes = method !== "get" && !p.startsWith("/auth/log");
+        if (writes) expect(codes, `${method} ${p}`).toContain("503");
+      }
+    }
+  });
+
+  it("documents 409 on the alert ack", async () => {
+    const { paths } = await load("docs/openapi.yaml");
+    expect(Object.keys(paths["/alerts/{alertId}/ack"]?.post?.responses ?? {})).toContain("409");
+  });
+
   it("documents 401 and 404 on every {childId} operation", async () => {
     const { paths } = await load("docs/openapi.yaml");
     const childOps = Object.entries(paths).filter(([p]) => p.includes("{childId}"));
@@ -57,14 +76,95 @@ describe("docs/openapi.yaml", () => {
 
   it("uses the database enums", async () => {
     const { schemas } = (await load("docs/openapi.yaml")).components;
-    expect(schemas.AlertStatus.enum).toEqual(["PENDING", "DELIVERED", "ACKED", "CANCELLED"]);
-    expect(schemas.AlertType.enum).toEqual(["OUT_OF_AREA", "SIGNAL_LOST", "MONITORING_FAULT"]);
-    expect(schemas.DecisionResult.enum).toEqual(["INSIDE", "OUTSIDE", "UNKNOWN"]);
+    const sql = readFileSync(path("server/db/migrations/001_init.sql"), "utf8");
+    const dbEnum = (column: string) => {
+      const list = new RegExp(`\\b${column}\\s+text\\b[^,]*?CHECK \\(${column} IN \\(([^)]*)\\)`).exec(sql)?.[1];
+      return [...(list ?? "").matchAll(/'(\w+)'/g)].map((m) => m[1]);
+    };
+    expect(schemas.AlertStatus.enum).toEqual(dbEnum("status"));
+    expect(schemas.AlertType.enum).toEqual(dbEnum("type"));
+    expect(schemas.DecisionResult.enum).toEqual(dbEnum("result"));
+    expect(dbEnum("result")).toHaveLength(3);
+  });
+
+  it("limits the password to the 72 bytes bcrypt reads", async () => {
+    const { schemas } = (await load("docs/openapi.yaml")).components;
+    expect(schemas.Credentials.properties.password.maxLength).toBe(72);
   });
 
   it("has a schema for every type in shared/src/api.ts and the reverse", async () => {
     const { schemas } = (await load("docs/openapi.yaml")).components;
     expect(exportedTypes("shared/src/api.ts").sort()).toEqual(Object.keys(schemas).sort());
+  });
+});
+
+describe("typed fixtures match the response schemas", () => {
+  const compile = async (name: string) => {
+    const { schemas } = ((await SwaggerParser.dereference(path("docs/openapi.yaml"))) as unknown as Doc).components;
+    return new Ajv({ strict: false }).compile(schemas[name]);
+  };
+  const status = (over: Partial<ChildStatus>): ChildStatus => ({
+    monitoring_enabled: true,
+    decision: "INSIDE",
+    decided_at: "2026-12-10T08:00:00Z",
+    fix: { lat: 10.77, lon: 106.66 },
+    fix_recorded_at: "2026-12-10T08:00:00Z",
+    fix_age_s: 3,
+    stale: false,
+    reason: null,
+    ...over,
+  });
+  const fresh = status({});
+  const unknown = (reason: ChildStatus["reason"], over: Partial<ChildStatus> = {}) =>
+    status({ decision: "UNKNOWN", reason, ...over });
+
+  it("accepts the documented null cases", async () => {
+    const area = await compile("AreaConfig");
+    const none: AreaConfig = { config_version: 0, area: null };
+    const quad: AreaConfig = {
+      config_version: 2,
+      area: { kind: "quad", corners: [{ lat: 1, lon: 1 }, { lat: 1, lon: 2 }, { lat: 2, lon: 2 }, { lat: 2, lon: 1 }] },
+    };
+    expect(area(none), JSON.stringify(area.errors)).toBe(true);
+    expect(area(quad), JSON.stringify(area.errors)).toBe(true);
+
+    const alert = await compile("Alert");
+    const pending: Alert = {
+      id: "6f1b3a52-8d3e-4c55-9d0e-0a2d3f4b5c6d",
+      child_id: "0b6d6f0e-3b1a-4a52-8f6c-2f1d3c4b5a69",
+      type: "OUT_OF_AREA",
+      status: "PENDING",
+      created_at: "2026-12-10T08:00:00Z",
+      delivered_at: null,
+      acked_at: null,
+    };
+    expect(alert(pending), JSON.stringify(alert.errors)).toBe(true);
+
+    const st = await compile("ChildStatus");
+    const beforeFirst = status({ decision: null, decided_at: null, fix: null, fix_recorded_at: null, fix_age_s: null });
+    for (const ok of [fresh, beforeFirst, unknown("STALE_FIX", { stale: true, fix_age_s: 61 })]) {
+      expect(st(ok), JSON.stringify(st.errors)).toBe(true);
+    }
+  });
+
+  it("refuses INSIDE or OUTSIDE on old data, with monitoring off or without a fix (SAF-1)", async () => {
+    const st = await compile("ChildStatus");
+    const bad = [
+      status({ stale: true, fix_age_s: 600 }),
+      status({ decision: "OUTSIDE", stale: true, fix_age_s: 61 }),
+      status({ monitoring_enabled: false }),
+      status({ fix: null }),
+      unknown(null),
+    ];
+    for (const b of bad) expect(st(b), JSON.stringify(b)).toBe(false);
+  });
+
+  it("limits reason to the documented codes", async () => {
+    const st = await compile("ChildStatus");
+    for (const r of ["STALE_FIX", "GPS_UNAVAILABLE", "INVALID_FIX", "NO_MAJORITY", "NO_AREA", "MONITORING_OFF"] as const) {
+      expect(st(unknown(r)), r).toBe(true);
+    }
+    expect(st(unknown("because" as ChildStatus["reason"]))).toBe(false);
   });
 });
 
