@@ -45,4 +45,4 @@ cp .env.example .env   # then change the placeholder secrets
 docker compose up -d --build --wait --wait-timeout 120
 ```
 
-The client listens on `http://localhost:${CLIENT_PORT:-8080}`. The client proxies `/api` to the server, so `/api/health` returns the server and database state. `.env` stays out of git. Compose stops with an error when `POSTGRES_PASSWORD` or `JWT_SECRET` is missing. Stop with `docker compose down -v`.
+The client listens on `http://localhost:${CLIENT_PORT:-8080}`. The client proxies `/api` to the server, so `/api/health` returns the server and database state. `.env` stays out of git. Compose stops with an error when `POSTGRES_PASSWORD` or `JWT_SECRET` is missing. The server stops when `JWT_SECRET` has fewer than 32 characters. Stop with `docker compose down -v`.
