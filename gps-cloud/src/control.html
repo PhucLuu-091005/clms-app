@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gps-cloud control</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+  fieldset { margin-bottom: 1rem; }
+  button, select, input { font: inherit; margin-right: .5rem; }
+  #error { color: #b00020; }
+</style>
+</head>
+<body>
+<h1>gps-cloud control</h1>
+<fieldset>
+  <legend>Replay</legend>
+  <button type="button" data-action="play">Play</button>
+  <button type="button" data-action="pause">Pause</button>
+  <button type="button" data-action="restart">Restart</button>
+  <label>Speed
+    <select id="speed"><option>1</option><option>2</option><option>5</option><option>10</option></select>
+  </label>
+</fieldset>
+<fieldset>
+  <legend>Fault</legend>
+  <label>Mode
+    <select id="fault">
+      <option>none</option><option>stop</option><option>delay</option><option>http500</option>
+      <option>malformed</option><option>null</option><option>jump</option><option>wrongDevice</option>
+    </select>
+  </label>
+  <label>Delay (ms) <input id="delay" type="number" min="0" max="10000" step="100"></label>
+</fieldset>
+<p id="error" role="alert"></p>
+<h2>State</h2>
+<pre id="state" aria-live="polite"></pre>
+<script>
+  const $ = (id) => document.getElementById(id);
+  function show(state) {
+    $("state").textContent = JSON.stringify(state, null, 2);
+    for (const [id, value] of [["speed", state.speed], ["fault", state.fault], ["delay", state.delay_ms]]) {
+      if (document.activeElement !== $(id)) $(id).value = String(value);
+    }
+  }
+  async function post(body) {
+    const res = await fetch("/control", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    $("error").textContent = res.ok ? "" : `Rejected (${res.status})`;
+    if (res.ok) show(await res.json());
+  }
+  async function refresh() {
+    try {
+      show(await (await fetch("/control/state")).json());
+    } catch {
+      $("error").textContent = "gps-cloud does not answer";
+    }
+  }
+  for (const b of document.querySelectorAll("[data-action]")) b.onclick = () => post({ action: b.dataset.action });
+  $("speed").onchange = () => post({ speed: Number($("speed").value) });
+  $("fault").onchange = () => post({ fault: $("fault").value });
+  $("delay").onchange = () => post({ delay_ms: Number($("delay").value) });
+  refresh();
+  setInterval(refresh, 1000);
+</script>
+</body>
+</html>
