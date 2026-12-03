@@ -50,6 +50,13 @@ describe("docs/openapi.yaml", () => {
     }
   });
 
+  it("documents 503 on the auth reads and INTERNAL among the error codes", async () => {
+    const { paths, components } = await load("docs/openapi.yaml");
+    expect(Object.keys(paths["/auth/login"]?.post?.responses ?? {})).toContain("503");
+    expect(Object.keys(paths["/auth/me"]?.get?.responses ?? {})).toContain("503");
+    expect(components.schemas.ErrorCode.enum).toContain("INTERNAL");
+  });
+
   it("documents 409 on the alert ack", async () => {
     const { paths } = await load("docs/openapi.yaml");
     expect(Object.keys(paths["/alerts/{alertId}/ack"]?.post?.responses ?? {})).toContain("409");

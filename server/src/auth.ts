@@ -10,6 +10,7 @@ const cookieOptions = { httpOnly: true, secure: true, sameSite: "strict", path: 
 // An unknown email still costs one bcrypt compare, so timing does not reveal which emails exist.
 const DUMMY_HASH = bcrypt.hashSync(randomUUID(), 10);
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function fail(res: express.Response, status: number, code: string, message: string): void {
   res.status(status).json({ code, message });
@@ -17,10 +18,15 @@ export function fail(res: express.Response, status: number, code: string, messag
 
 function readCredentials(body: unknown): { email: string; password: string } | string {
   const { email, password } = (body ?? {}) as Record<string, unknown>;
-  if (typeof email !== "string" || !EMAIL.test(email.trim())) return "email must be a valid email address";
-  // Code points, as JSON Schema maxLength counts them.
+  // The length cap runs first: EMAIL backtracks quadratically on a long run of dots.
+  if (typeof email !== "string" || email.length > 254 || !EMAIL.test(email.trim())) {
+    return "email must be a valid email address";
+  }
+  // Code points, as JSON Schema maxLength counts them; bytes, because bcrypt ignores every byte after 72.
   const length = typeof password === "string" ? [...password].length : 0;
-  if (typeof password !== "string" || length < 8 || length > 72) return "password must be 8 to 72 characters";
+  if (typeof password !== "string" || length < 8 || length > 72 || Buffer.byteLength(password) > 72) {
+    return "password must be 8 to 72 characters and at most 72 UTF-8 bytes";
+  }
   return { email: email.trim().toLowerCase(), password };
 }
 
@@ -31,7 +37,7 @@ function startSession(res: express.Response, parentId: string, secret: string): 
 
 export function publicAuthRoutes(pool: pg.Pool, secret: string): express.Router {
   const router = express.Router();
-  router.post("/auth/register", async (req, res) => {
+  router.post("/auth/register", express.json(), async (req, res) => {
     const creds = readCredentials(req.body);
     if (typeof creds === "string") return fail(res, 400, "VALIDATION", creds);
     const hash = await bcrypt.hash(creds.password, 10);
@@ -47,7 +53,7 @@ export function publicAuthRoutes(pool: pg.Pool, secret: string): express.Router 
     }
     startSession(res, parent.id, secret).status(201).json(parent);
   });
-  router.post("/auth/login", async (req, res) => {
+  router.post("/auth/login", express.json(), async (req, res) => {
     const creds = readCredentials(req.body);
     if (typeof creds === "string") return fail(res, 400, "VALIDATION", creds);
     const { rows } = await pool.query("SELECT id, email, password_hash FROM parents WHERE lower(email) = $1", [
@@ -73,7 +79,7 @@ export function requireAuth(secret: string): express.RequestHandler {
     } catch {
       sub = undefined;
     }
-    if (typeof sub !== "string") return fail(res, 401, "UNAUTHORIZED", "Log in first");
+    if (typeof sub !== "string" || !UUID.test(sub)) return fail(res, 401, "UNAUTHORIZED", "Log in first");
     res.locals.parentId = sub;
     next();
   };
