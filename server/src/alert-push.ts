@@ -1,0 +1,61 @@
+import pg from "pg";
+import type { Alert } from "../../shared/src/api.ts";
+import { childRoom } from "../../shared/src/events.ts";
+import type { Realtime } from "./realtime.ts";
+
+const COLUMNS = "id, child_id, type, status, created_at, delivered_at, acked_at";
+
+// D4-7: the notifier's pg_notify reaches every server, and each one pushes to its own sockets.
+// A NOTIFY lost while the listener is down is harmless: the notifier resends until DELIVERED.
+export function startAlertPush(connectionString: string, pool: pg.Pool, realtime: Realtime, retryMs = 1000) {
+  let client: pg.Client | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  let closed = false;
+  const log = (err: unknown) => console.error("alert push:", err);
+
+  async function delivered(id: string): Promise<void> {
+    const { rows } = await pool.query<Alert>(
+      `UPDATE alerts SET status = 'DELIVERED', delivered_at = now() WHERE id = $1 AND status = 'PENDING' RETURNING ${COLUMNS}`,
+      [id],
+    );
+    if (rows[0]) realtime.emitToChild(rows[0].child_id, "alert:updated", rows[0]);
+  }
+
+  async function push(id: string): Promise<void> {
+    const { rows } = await pool.query<Alert>(`SELECT ${COLUMNS} FROM alerts WHERE id = $1 AND status = 'PENDING'`, [id]);
+    const alert = rows[0];
+    if (!alert) return;
+    // Per socket, so the first tab that shows the alert acknowledges it without waiting for the others.
+    for (const socketId of realtime.io.sockets.adapter.rooms.get(childRoom(alert.child_id)) ?? []) {
+      realtime.io.sockets.sockets.get(socketId)?.emit("alert:new", alert, () => void delivered(id).catch(log));
+    }
+  }
+
+  function listen(): void {
+    const c = new pg.Client({ connectionString, keepAlive: true });
+    client = c;
+    let lost = false;
+    const reconnect = (err?: unknown) => {
+      if (lost) return;
+      lost = true;
+      if (err) log(err);
+      void c.end().catch(() => {});
+      if (!closed) timer = setTimeout(listen, retryMs);
+    };
+    c.on("error", reconnect);
+    c.on("end", () => reconnect());
+    c.on("notification", (n) => void push(n.payload ?? "").catch(log));
+    c.connect()
+      .then(() => c.query("LISTEN alert_push"))
+      .catch(reconnect);
+  }
+
+  listen();
+  return {
+    async close(): Promise<void> {
+      closed = true;
+      clearTimeout(timer);
+      await client?.end().catch(() => {});
+    },
+  };
+}
