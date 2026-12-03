@@ -1,10 +1,12 @@
 import json
+import math
 import time
 import unittest
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from checker_b import R
 from checker_b_app import app
 
 EXAMPLES = json.loads((Path(__file__).resolve().parents[2] / "docs" / "checker-examples.json").read_text())
@@ -94,6 +96,20 @@ class RejectionTest(unittest.TestCase):
         self.assert_bad_request(variant(area={"kind": "quad", "corners": [c, e, n, dict(n)]}))
         mid = {"lat": 10.7721, "lon": 106.6607}
         self.assert_bad_request(variant(area={"kind": "quad", "corners": [c, mid, e, n]}))
+
+    def test_collinear_tolerance_is_0_01_m(self):
+        def quad_with_corner_off_line(metres):
+            dlon = math.degrees(100 / R) / math.cos(math.radians(10.7721))
+            corners = [
+                {"lat": 10.7721, "lon": 106.6602},
+                {"lat": 10.7721 + math.degrees(metres / R), "lon": 106.6602 + dlon / 2},
+                {"lat": 10.7721, "lon": 106.6602 + dlon},
+                {"lat": 10.7721 + math.degrees(100 / R), "lon": 106.6602 + dlon / 2},
+            ]
+            return post(variant(area={"kind": "quad", "corners": corners}))
+
+        self.assertEqual(quad_with_corner_off_line(0.02).status_code, 200)
+        self.assertEqual(quad_with_corner_off_line(0.005).status_code, 400)
 
     def test_body_over_16_kb(self):
         res = post(json.dumps(variant(request_id="x" * 17000)))
