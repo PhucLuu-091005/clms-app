@@ -1,3 +1,4 @@
+import http from "node:http";
 import type { AddressInfo } from "node:net";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -171,6 +172,46 @@ describe.skipIf(!testDatabaseUrl)("notifier", () => {
     ])("AC9: answers 400 for %s and creates nothing", async (_name, body) => {
       expect((await post(body)).status).toBe(400);
       expect(await count(pool, "alerts")).toBe(0);
+    });
+
+    const raw = (headers: Record<string, string>, body: string) =>
+      new Promise<http.IncomingMessage>((resolve, reject) => {
+        const req = http.request(`${url}/internal/monitoring-fault`, { method: "POST", headers }, (res) => {
+          res.resume();
+          resolve(res);
+        });
+        req.on("error", reject);
+        req.end(body);
+      });
+
+    it("closes the connection after a 401 or an over-limit body instead of reading it to the end", async () => {
+      const big = JSON.stringify({ reason: "x", pad: "y".repeat(5000) });
+      const unauthorized = await raw({ "x-internal-token": "wrong" }, big);
+      expect([unauthorized.statusCode, unauthorized.headers.connection]).toEqual([401, "close"]);
+      const tooBig = await raw({ "x-internal-token": TOKEN }, big);
+      expect([tooBig.statusCode, tooBig.headers.connection]).toEqual([400, "close"]);
+    });
+
+    it("survives a caller that drops the connection in the middle of the body", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const unhandled = vi.fn();
+      process.on("unhandledRejection", unhandled);
+      try {
+        const req = http.request(`${url}/internal/monitoring-fault`, {
+          method: "POST",
+          headers: { "x-internal-token": TOKEN, "content-length": "1000" },
+        });
+        req.on("error", () => {});
+        req.write('{"reason":');
+        await new Promise((r) => setTimeout(r, 50));
+        req.destroy();
+        await new Promise((r) => setTimeout(r, 100));
+        expect(unhandled).not.toHaveBeenCalled();
+        expect((await fetch(`${url}/health`)).status).toBe(200);
+      } finally {
+        process.off("unhandledRejection", unhandled);
+        error.mockRestore();
+      }
     });
 
     it("answers /health and 404 elsewhere", async () => {

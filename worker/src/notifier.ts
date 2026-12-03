@@ -56,32 +56,42 @@ function parseFault(text: string): { reason: string; child_id: string | null } |
   return { reason, child_id: child_id ?? null };
 }
 
-// Drains the whole body so the 400 still reaches the caller, but keeps at most the limit.
-async function readCapped(req: http.IncomingMessage): Promise<string | null> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    size += chunk.length;
-    if (size <= MAX_BODY_BYTES) chunks.push(chunk);
-  }
-  return size > MAX_BODY_BYTES ? null : Buffer.concat(chunks).toString("utf8");
+// Stops reading at the limit (null) and rejects when the caller drops the connection mid-body.
+function readCapped(req: http.IncomingMessage): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size <= MAX_BODY_BYTES) return void chunks.push(chunk);
+      req.pause().removeAllListeners("data");
+      resolve(null);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+    req.on("close", () => reject(new Error("request closed before its end")));
+  });
 }
 
 // D4-8: the watchdog's way to raise MONITORING_FAULT. No host port; nginx does not proxy it.
 export function createInternalServer({ pool, token, healthy }: { pool: pg.Pool; token: string; healthy: () => boolean }) {
   const expected = digest(token);
-  return http.createServer(async (req, res) => {
+  async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<unknown> {
     const send = (status: number, body: unknown) =>
       res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    // The body is left unread, so the connection closes instead of waiting for the rest of it.
+    const refuse = (status: number, body: unknown) =>
+      res.writeHead(status, { "content-type": "application/json", connection: "close" }).end(JSON.stringify(body), () => req.destroy());
     const path = (req.url ?? "").split("?")[0];
     if (req.method === "GET" && path === "/health") return send(healthy() ? 200 : 503, { status: healthy() ? "ok" : "error" });
-    if (req.method !== "POST" || path !== "/internal/monitoring-fault") return send(404, { error: "NOT_FOUND" });
+    if (req.method !== "POST" || path !== "/internal/monitoring-fault") return refuse(404, { error: "NOT_FOUND" });
     // Hashing first gives equal lengths, so timingSafeEqual leaks neither the token nor its length.
     if (!timingSafeEqual(digest(String(req.headers["x-internal-token"] ?? "")), expected)) {
-      req.resume();
-      return send(401, { error: "UNAUTHORIZED" });
+      return refuse(401, { error: "UNAUTHORIZED" });
     }
-    const fault = parseFault((await readCapped(req)) ?? "");
+    const text = await readCapped(req);
+    if (text === null) return refuse(400, { error: "VALIDATION" });
+    const fault = parseFault(text);
     if (!fault) return send(400, { error: "VALIDATION" });
     try {
       const { rowCount } = await pool.query(RAISE_FAULT, [fault.child_id]);
@@ -91,5 +101,12 @@ export function createInternalServer({ pool, token, healthy }: { pool: pg.Pool; 
       console.error("monitoring fault insert failed:", err);
       send(503, { error: "DEGRADED" });
     }
-  });
+  }
+  // An async handler error (a caller gone mid-body) would otherwise be an unhandled rejection that ends the process.
+  return http.createServer((req, res) =>
+    void handle(req, res).catch((err) => {
+      console.error("internal api:", err instanceof Error ? err.message : err);
+      res.destroy();
+    }),
+  );
 }
