@@ -4,9 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "db:migrate": "node src/db/migrate.ts migrate"
+    "db:migrate": "node src/db/migrate.ts migrate",
+    "db:seed": "node src/db/migrate.ts seed"
   },
   "dependencies": {
+    "bcryptjs": "^3.0.3",
     "pg": "^8.23.1"
   },
   "devDependencies": {

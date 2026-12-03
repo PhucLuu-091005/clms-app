@@ -42,17 +42,25 @@ export async function migrate(client: pg.ClientBase, dir = join(DB_DIR, "migrati
   }
 }
 
+export async function seed(client: pg.ClientBase): Promise<void> {
+  const sql = await readFile(join(DB_DIR, "seed.sql"), "utf8");
+  await inTransaction(client, async () => {
+    await client.query(sql);
+  });
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const command = process.argv[2];
   const url = process.env.DATABASE_URL;
-  if (!url || command !== "migrate") {
-    console.error("usage: DATABASE_URL=postgres://... node src/db/migrate.ts migrate");
+  if (!url || (command !== "migrate" && command !== "seed")) {
+    console.error("usage: DATABASE_URL=postgres://... node src/db/migrate.ts migrate|seed");
     process.exit(2);
   }
   const client = new pg.Client({ connectionString: url });
   await client.connect();
   try {
-    console.log(`applied: ${(await migrate(client)).join(", ") || "none"}`);
+    if (command === "migrate") console.log(`applied: ${(await migrate(client)).join(", ") || "none"}`);
+    else await seed(client);
   } finally {
     await client.end();
   }
