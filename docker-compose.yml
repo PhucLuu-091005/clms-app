@@ -67,6 +67,41 @@ services:
       timeout: 3s
       retries: 12
 
+  # Checkers A, B and C (FT-4) have no host port: only the worker calls them. A and C reuse the server image.
+  checker-a:
+    image: clms-server
+    build: { context: ., dockerfile: Dockerfile }
+    working_dir: /app/checkers/a
+    command: ["node", "src/server.ts"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3301/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  checker-b:
+    image: clms-checker-b
+    build: { context: checkers/b }
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:3302/health', timeout=2).status == 200 else 1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  checker-c:
+    image: clms-server
+    build: { context: ., dockerfile: Dockerfile }
+    working_dir: /app/checkers/c
+    command: ["node", "src/server.ts"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3303/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
   client:
     build: { context: ., dockerfile: client/Dockerfile }
     ports: ["${CLIENT_PORT:-8080}:80"]
