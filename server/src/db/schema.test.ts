@@ -165,16 +165,26 @@ describe.skipIf(!testDatabaseUrl)("schema constraints", () => {
       await expect(alert(child, session, "OUT_OF_AREA", "SENT")).rejects.toMatchObject(CHECK);
     });
 
-    it("keeps one open episode per child and type, and frees it when closed or cancelled", async () => {
+    it("keeps one open episode per session and type, and frees it when closed or cancelled", async () => {
       const child = await newChild();
       const session = await openSession(child);
       const first = (await alert(child, session)).rows[0].id;
       await expect(alert(child, session)).rejects.toMatchObject(UNIQUE);
       await expect(alert(child, session, "SIGNAL_LOST")).resolves.toBeDefined();
-      await q("UPDATE alerts SET status = 'ACKED', acked_at = now(), closed_at = now() WHERE id = $1", [first]);
+      await q("UPDATE alerts SET status = 'ACKED', delivered_at = now(), acked_at = now(), closed_at = now() WHERE id = $1", [first]);
       const second = (await alert(child, session)).rows[0].id;
       await q("UPDATE alerts SET status = 'CANCELLED' WHERE id = $1", [second]);
       await expect(alert(child, session)).resolves.toBeDefined();
+    });
+
+    it("lets an open episode of a stopped session not block the next session", async () => {
+      const child = await newChild();
+      const first = await openSession(child);
+      await q("UPDATE alerts SET status = 'ACKED', delivered_at = now(), acked_at = now() WHERE id = $1", [(await alert(child, first)).rows[0].id]);
+      await q("UPDATE monitoring_sessions SET stopped_at = now() WHERE id = $1", [first]);
+      const next = await openSession(child);
+      await expect(alert(child, next)).resolves.toBeDefined();
+      await expect(alert(child, next)).rejects.toMatchObject(UNIQUE);
     });
 
     it("rejects a session of another child", async () => {

@@ -120,8 +120,9 @@ CREATE TABLE alerts (
   FOREIGN KEY (session_id, child_id) REFERENCES monitoring_sessions (id, child_id) ON DELETE CASCADE,
   FOREIGN KEY (decision_id, child_id) REFERENCES decisions (id, child_id) ON DELETE CASCADE
 );
--- D-2: one alert per episode.
-CREATE UNIQUE INDEX alerts_one_open_episode ON alerts (child_id, type) WHERE closed_at IS NULL AND status <> 'CANCELLED';
+-- D-2: one alert per episode. Scoped to the session, so an episode left open when monitoring
+-- stopped cannot suppress the alert of the next session.
+CREATE UNIQUE INDEX alerts_one_open_episode ON alerts (session_id, type) WHERE closed_at IS NULL AND status <> 'CANCELLED';
 CREATE INDEX alerts_pending ON alerts (next_attempt_at) WHERE status = 'PENDING';
 
 CREATE TABLE checker_faults (
