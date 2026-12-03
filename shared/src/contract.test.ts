@@ -209,7 +209,7 @@ describe("docs/checker-openapi.yaml", () => {
     const { schemas } = (await load("docs/checker-openapi.yaml")).components;
     expect(schemas.CheckArea.discriminator).toEqual({
       propertyName: "kind",
-      mapping: { circle: "#/components/schemas/CircleArea", quad: "#/components/schemas/QuadArea" },
+      mapping: { circle: "#/components/schemas/CheckCircle", quad: "#/components/schemas/CheckQuad" },
     });
   });
 
