@@ -103,6 +103,25 @@ describe("validation (never INSIDE on a rejected request)", () => {
     expect((await call("/check", post(body))).status).toBe(400);
   });
 
+  describe("collinearity tolerance of 0.01 m", () => {
+    const M = 1 / 111_195.08;
+    const withOffset = (m: number) => ({
+      ...validRequest(),
+      area: {
+        kind: "quad",
+        corners: [{ lat: 10, lon: 106 }, { lat: 10 + m * M, lon: 106.005 }, { lat: 10, lon: 106.01 }, { lat: 10.01, lon: 106.01 }],
+      },
+    });
+    it("a corner 0.02 m off the line is accepted", async () => {
+      const call = await start();
+      expect((await call("/check", post(JSON.stringify(withOffset(0.02))))).status).toBe(200);
+    });
+    it("a corner 0.005 m off the line is rejected", async () => {
+      const call = await start();
+      expect((await call("/check", post(JSON.stringify(withOffset(0.005))))).status).toBe(400);
+    });
+  });
+
   it("413 for a body over 16 KB", async () => {
     const call = await start();
     const res = await call("/check", post(JSON.stringify({ ...validRequest(), pad: "x".repeat(17 * 1024) })));

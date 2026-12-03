@@ -73,8 +73,9 @@ export function createChecker(): http.Server {
         }
         send(200, decide(parsed));
       } catch (err) {
-        if (!(err instanceof BadRequest)) throw err;
-        send(400, { error: "BAD_REQUEST", reason: err.message });
+        // An unexpected bug must still answer, and never with INSIDE (SAF-1).
+        if (err instanceof BadRequest) send(400, { error: "BAD_REQUEST", reason: err.message });
+        else send(500, { error: "INTERNAL" });
       }
     });
   });
