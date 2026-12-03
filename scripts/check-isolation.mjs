@@ -12,9 +12,9 @@ const PY_FORBIDDEN_ROOTS = [
 ];
 
 const JS_PATTERNS = [
-  /\bfrom\s*["']([^"']+)["']/g,
-  /\bimport\s*["']([^"']+)["']/g,
-  /\b(?:require|import)\s*\(\s*["']([^"']+)["']\s*\)/g,
+  /\bfrom\s*["'`]([^"'`]+)["'`]/g,
+  /\bimport\s*["'`]([^"'`]+)["'`]/g,
+  /\b(?:require(?:\.resolve)?|import)\s*\(\s*["'`]([^"'`]+)["'`]\s*\)/g,
 ];
 
 function* walk(dir) {
@@ -47,28 +47,34 @@ function jsImports(source) {
 function pythonImports(source) {
   const found = [];
   for (const line of source.split("\n")) {
-    const stmt = line.match(/^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.,\s]+))/);
-    if (stmt?.[1]) found.push({ spec: stmt[1], root: stmt[1].split(".")[0] });
-    else if (stmt?.[2]) {
-      for (const name of stmt[2].split(",")) {
-        const spec = name.trim().split(/\s+/)[0];
-        if (spec) found.push({ spec, root: spec.split(".")[0] });
-      }
+    // Matches after `;` and `:` so `import a; import b` and `try: import c` are seen.
+    for (const stmt of line.matchAll(/(?:^|[;:])\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.,\s]+))/g)) {
+      const specs = stmt[1] ? [stmt[1]] : stmt[2].split(",").map((n) => n.trim().split(/\s+/)[0]);
+      for (const spec of specs) if (spec) found.push({ spec, root: spec.split(".")[0] });
     }
-    if (/\bsys\.path\b|\bPYTHONPATH\b/.test(line)) {
-      for (const m of line.matchAll(/["']([^"']*\.\.[^"']*)["']/g)) found.push({ spec: m[1], escape: true });
+    for (const m of line.matchAll(/\b(?:import_module|__import__)\s*\(\s*["']([\w.]+)["']/g)) {
+      found.push({ spec: m[1], root: m[1].split(".")[0] });
     }
+    // Discover with -t already sets the path, so any change is an escape hatch.
+    if (/\bsys\.path\b|\bPYTHONPATH\b/.test(line)) found.push({ spec: "sys.path", escape: true });
   }
   return found;
 }
 
 export function checkIsolation(root) {
   const violations = [];
+  const modulesOf = new Map();
+  for (const guard of GUARDED) {
+    const dir = join(root, guard);
+    if (existsSync(dir)) modulesOf.set(guard, ownPythonModules(dir));
+  }
   for (const guard of GUARDED) {
     const dir = join(root, guard);
     if (!existsSync(dir)) continue;
     const ownName = ownPackageName(dir);
-    const ownModules = ownPythonModules(dir);
+    const ownModules = modulesOf.get(guard);
+    const forbidden = new Set(PY_FORBIDDEN_ROOTS);
+    for (const [other, mods] of modulesOf) if (other !== guard) mods.forEach((m) => forbidden.add(m));
     for (const file of walk(dir)) {
       const source = readFileSync(file, "utf8");
       const report = (importPath, reason) =>
@@ -77,6 +83,7 @@ export function checkIsolation(root) {
       if (JS_EXT.test(file)) {
         for (const spec of jsImports(source)) {
           if (spec.startsWith("@clms/") && spec !== ownName) report(spec, "imports another @clms package");
+          else if (spec.startsWith("/")) report(spec, "absolute path leaves its own folder");
           else if (spec.startsWith(".")) {
             const target = resolve(dirname(file), spec);
             if (target !== dir && !target.startsWith(dir + sep)) report(spec, "relative path leaves its own folder");
@@ -84,8 +91,8 @@ export function checkIsolation(root) {
         }
       } else if (file.endsWith(".py")) {
         for (const imp of pythonImports(source)) {
-          if (imp.escape) report(imp.spec, "sys.path points outside its own folder");
-          else if (PY_FORBIDDEN_ROOTS.includes(imp.root) && !ownModules.has(imp.root)) {
+          if (imp.escape) report(imp.spec, "changes the Python import path");
+          else if (forbidden.has(imp.root) && !ownModules.has(imp.root)) {
             report(imp.spec, "imports another isolated component");
           }
         }

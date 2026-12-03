@@ -84,12 +84,51 @@ describe("checkIsolation", () => {
     });
     const v = checkIsolation(root);
     assert.equal(v.length, 1);
-    assert.equal(v[0].importPath, "../../server");
+    assert.equal(v[0].importPath, "sys.path");
   });
 
   it("fails when Python imports the server package", () => {
     const root = repo({ "watchdog/heartbeat.py": "import server.app\n" });
     assert.equal(checkIsolation(root).length, 1);
+  });
+
+  it("fails on JS template literal, export-from, import-equals, require.resolve and absolute specifiers", () => {
+    const root = repo({
+      "checkers/a/t.js": "const s = await import(`@clms/shared`);\n",
+      "checkers/a/r.ts": 'export * from "@clms/server";\n',
+      "checkers/a/e.ts": 'import x = require("@clms/worker");\n',
+      "checkers/a/q.js": 'require.resolve("@clms/shared");\n',
+      "checkers/a/abs.js": 'import "/repo/server/src/index.js";\n',
+    });
+    assert.equal(checkIsolation(root).length, 5);
+  });
+
+  it("fails on any sys.path change in a guarded Python file", () => {
+    const root = repo({
+      "checkers/b/a.py": 'import sys\nfrom pathlib import Path\nsys.path.append(str(Path(__file__).parents[1] / "x"))\n',
+      "checkers/b/b.py": 'import sys, os\nP = os.path.join("..", "x")\nsys.path.insert(0, P)\n',
+    });
+    assert.equal(checkIsolation(root).length, 2);
+  });
+
+  it("fails when Python imports a module that another guarded folder owns", () => {
+    const root = repo({
+      "checkers/b/app.py": "X = 1\n",
+      "watchdog/heartbeat.py": "import app\n",
+    });
+    const v = checkIsolation(root);
+    assert.equal(v.length, 1);
+    assert.equal(v[0].importPath, "app");
+  });
+
+  it("fails on dynamic and compound Python imports", () => {
+    const root = repo({
+      "watchdog/a.py": 'import importlib\nimportlib.import_module("server")\n',
+      "watchdog/b.py": '__import__("checker_b")\n',
+      "watchdog/c.py": "import os; import shared\n",
+      "watchdog/d.py": "try: import worker\nexcept ImportError: pass\n",
+    });
+    assert.equal(checkIsolation(root).length, 4);
   });
 
   it("ignores node_modules, dist and __pycache__", () => {
