@@ -27,5 +27,5 @@ Checkers and the watchdog stay independent of each other, `server`, `worker` and
 | `npm install` | Install all workspace dependencies |
 | `npm test` | Run Node tests, Python tests and the isolation check |
 | `npm run lint` | Run ESLint |
-| `npm run typecheck` | Run `tsc --noEmit` in each package |
-| `npm run build` | Build each package |
+| `npm run typecheck` | Run `tsc --noEmit` on all packages |
+| `npm run build` | Typecheck, then build the client |
