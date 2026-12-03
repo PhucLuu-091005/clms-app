@@ -1,6 +1,6 @@
 # CLMS — Children's Location Monitoring System
 
-Monorepo of the CLMS web app. Node >= 22 and Python 3 are required.
+Monorepo of the CLMS web app. Node >= 22.18 and Python 3 are required.
 
 ## Layout
 
@@ -29,3 +29,7 @@ Checkers and the watchdog stay independent of each other, `server`, `worker` and
 | `npm run lint` | Run ESLint |
 | `npm run typecheck` | Run `tsc --noEmit` on all packages |
 | `npm run build` | Typecheck, then build the client |
+| `DATABASE_URL=... npm run db:migrate` | Apply new files in `server/db/migrations` |
+| `DATABASE_URL=... npm run db:seed` | Add the demo accounts `parent.a@clms.test` and `parent.b@clms.test` (password `Clms-demo-2026`) |
+
+`npm test` runs the database tests only when `TEST_DATABASE_URL` points to a PostgreSQL 16 server, for example `postgres://postgres:pg@localhost:55432/postgres` after `docker run -d --rm -e POSTGRES_PASSWORD=pg -p 55432:5432 postgres:16`. Each test file creates and drops its own database.
