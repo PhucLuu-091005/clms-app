@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { saveArea } from "../../server/src/areas.ts";
 import { writeDecision, type DecisionWrite } from "./outbox.ts";
 import { CHILD, CENTRE, DEVICE, count, openMonitoring, testDatabaseUrl, workerDb } from "./test-db.ts";
 
@@ -108,6 +109,26 @@ describe.skipIf(!testDatabaseUrl)("writeDecision", () => {
     await write({ reason: "EXCEPTION", alert: "MONITORING_FAULT" });
     await inside();
     expect(await count(pool, "alerts WHERE closed_at IS NULL")).toBe(0);
+  });
+
+  it("does not deadlock with a parent's area save that starts while the decision holds its locks", async () => {
+    const client = await pool.connect();
+    const query = client.query.bind(client);
+    let save: Promise<unknown> | undefined;
+    // Pauses writeDecision after its row locks, until saveArea waits for the area row.
+    client.query = (async (sql: string, params?: unknown[]) => {
+      if (!save && sql.includes("INSERT INTO location_fixes")) {
+        save = saveArea(pool, CHILD, { kind: "circle", center: CENTRE, radius_m: 100 });
+        await vi.waitFor(async () => expect(await count(pool, "pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")).toBe(1));
+      }
+      return query(sql, params);
+    }) as typeof client.query;
+    try {
+      expect(await writeDecision(client, { ...base, fix: fix(), result: "INSIDE", votes: votes("INSIDE"), reason: null })).not.toBeNull();
+      await expect(save).resolves.toMatchObject({ config_version: 2 });
+    } finally {
+      client.release(true);
+    }
   });
 
   describe("refuses the whole write", () => {

@@ -70,12 +70,13 @@ function toArea(row: AreaRow): Area {
     : { kind: "circle", center: { lat: row.center_lat, lon: row.center_lon }, radius_m: row.radius_m };
 }
 
-async function saveArea(pool: pg.Pool, childId: string, area: Area) {
+export async function saveArea(pool: pg.Pool, childId: string, area: Area) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     // Parallel saves for one child queue on this lock, so each one reads the version the previous one wrote (D20-1).
-    await client.query("SELECT 1 FROM children WHERE id = $1 FOR UPDATE", [childId]);
+    // NO KEY UPDATE: a FOR UPDATE would block the FK checks of the worker's decision, which holds the area row (deadlock).
+    await client.query("SELECT 1 FROM children WHERE id = $1 FOR NO KEY UPDATE", [childId]);
     await client.query("UPDATE areas SET active = false WHERE child_id = $1 AND active", [childId]);
     const c = area.kind === "circle" ? area : null;
     const q = area.kind === "quad" ? area.corners : null;
