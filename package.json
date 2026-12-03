@@ -18,7 +18,7 @@
   ],
   "scripts": {
     "test": "vitest run && npm run test:python && npm run test:isolation",
-    "test:python": "python3 -m unittest discover -s checkers/b -t checkers/b && python3 -m unittest discover -s watchdog -t watchdog",
+    "test:python": "${PYTHON:-python3} -m unittest discover -s checkers/b -t checkers/b && ${PYTHON:-python3} -m unittest discover -s watchdog -t watchdog",
     "test:isolation": "node --test scripts/test-isolation.mjs scripts/test-compose-config.mjs && node scripts/check-isolation.mjs",
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json && tsc -p client/tsconfig.json",
