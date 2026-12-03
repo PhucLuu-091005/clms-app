@@ -1,4 +1,4 @@
-import type pg from "pg";
+import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AreaDecision } from "./area-check.ts";
 import { adapterFetch, createMonitor } from "./monitor.ts";
@@ -205,6 +205,23 @@ describe.skipIf(!testDatabaseUrl)("createMonitor", () => {
       blocker.release();
       process.off("uncaughtException", uncaught);
       error.mockRestore();
+    }
+  });
+
+  it("leaves no error listener behind on a pooled client after many ticks", async () => {
+    const one = new pg.Pool({ connectionString: db.url, max: 1 });
+    try {
+      const m = createMonitor({ pool: one, workerId: "w1", areaCheck: { check }, fetchFix });
+      for (let i = 0; i < 12; i++) {
+        fetchFix.mockResolvedValueOnce(okFix(20_000 - i * 1000));
+        await m.tick();
+      }
+      const client = await one.connect();
+      const listeners = client.listenerCount("error");
+      client.release();
+      expect(listeners).toBe(0);
+    } finally {
+      await one.end();
     }
   });
 
