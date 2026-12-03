@@ -18,7 +18,7 @@ async function start() {
   });
   const { port } = server.address() as AddressInfo;
   return (method: string, path: string, body?: string) =>
-    new Promise<{ status: number; body: any }>((resolve, reject) => {
+    new Promise<{ status: number; body: Record<string, unknown> | undefined }>((resolve, reject) => {
       const req = http.request({ host: "127.0.0.1", port, method, path }, (res) => {
         let text = "";
         res.setEncoding("utf8").on("data", (c) => (text += c));
@@ -92,7 +92,7 @@ describe("validation", () => {
 
   it("ignores extra properties", async () => {
     const res = await (await start())("POST", "/check", JSON.stringify({ ...valid, extra: 1 }));
-    expect(res.body.result).toBe("INSIDE");
+    expect(res.body?.result).toBe("INSIDE");
   });
 
   it("answers 413 for a body above 16 KB", async () => {
