@@ -314,12 +314,12 @@ components:
       type: object
       required: [name]
       properties:
-        name: { type: string, minLength: 1 }
+        name: { type: string, minLength: 1, maxLength: 100, description: Trimmed before the length check. }
     LinkDeviceRequest:
       type: object
       required: [external_id]
       properties:
-        external_id: { type: string, minLength: 1 }
+        external_id: { type: string, minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9._-]+$", description: Trimmed before the checks. }
     Child:
       type: object
       required: [id, name, device_external_id]
