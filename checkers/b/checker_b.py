@@ -1,7 +1,6 @@
 """Checker B: planar projection for circles, winding number for quads (docs/checker-spec.md)."""
 import math
 
-PACKAGE_NAME = "clms-checker-b"
 R = 6_371_008.8
 BAND_M = 0.01
 
