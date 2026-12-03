@@ -3,6 +3,7 @@ import type pg from "pg";
 import { fail } from "./auth.ts";
 import type { Realtime } from "./realtime.ts";
 import { CHILD_SELECT, childGuard } from "./ownership.ts";
+import { addAreaRoutes } from "./areas.ts";
 
 const EXTERNAL_ID = /^[A-Za-z0-9._-]{1,64}$/;
 
@@ -54,6 +55,8 @@ export function childRoutes(pool: pg.Pool, realtime: Realtime): express.Router {
     }
     res.json({ ...child, device_external_id: externalId });
   });
+
+  addAreaRoutes(router, pool);
 
   return router;
 }
