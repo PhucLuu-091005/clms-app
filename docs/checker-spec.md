@@ -62,6 +62,7 @@ Answer within 200 ms (CM-54 section 2).
 - `spec_version` other than 1 gets HTTP 400.
 - Extra properties are ignored.
 - A checker that detects a degenerate quad (duplicate or collinear corners) answers HTTP 400.
+- Collinear means a corner within 0.01 m of the line through two other corners, in the local plane. CM-20 rejects such quads with the same 0.01 m tolerance, so a checker must use a tolerance of 0.01 m or less and never answer 400 on a quad the API accepts.
 - Any answer that does not match `CheckResponse` counts as INVALID.
 
 ## Examples
