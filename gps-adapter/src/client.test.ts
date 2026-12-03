@@ -55,6 +55,37 @@ describe("fetchFix", () => {
     expect((await timed(cloud.url)).result).toMatchObject({ status: "OK", fix });
   });
 
+  it("AC1: a body that stalls after the headers gives TIMEOUT within 650 ms", async () => {
+    const cloud = await fakeCloud((_n, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write("{");
+    });
+    const { result, wall } = await timed(cloud.url);
+    expect(result).toMatchObject({ status: "TIMEOUT", attempts: 2 });
+    expect(wall).toBeLessThanOrEqual(650);
+  });
+
+  it("matches the device_id without regard to case", async () => {
+    const cloud = await fakeCloud((_n, res) => json(res, 200, FIX));
+    expect((await timed(cloud.url, "KID-1")).result).toMatchObject({ status: "OK", fix: FIX });
+  });
+
+  it("returns BAD_RESPONSE for a content-length above 64 KB", async () => {
+    const big = JSON.stringify({ ...FIX, pad: "x".repeat(70_000) });
+    const cloud = await fakeCloud((_n, res) => res.writeHead(200, { "content-length": Buffer.byteLength(big) }).end(big));
+    expect((await timed(cloud.url)).result).toMatchObject({ status: "BAD_RESPONSE", attempts: 2 });
+  });
+
+  it("stops reading a chunked body after 64 KB", async () => {
+    const cloud = await fakeCloud((_n, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write(`{"pad":"${"x".repeat(70_000)}`);
+    });
+    const { result, wall } = await timed(cloud.url);
+    expect(result).toMatchObject({ status: "BAD_RESPONSE", attempts: 2 });
+    expect(wall).toBeLessThan(300);
+  });
+
   it("returns OK when the retry after a 500 succeeds", async () => {
     const cloud = await fakeCloud((n, res) => json(res, n === 1 ? 500 : 200, FIX));
     expect((await timed(cloud.url)).result).toMatchObject({ status: "OK", fix: FIX, attempts: 2 });
