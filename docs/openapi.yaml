@@ -356,7 +356,11 @@ components:
       oneOf:
         - $ref: "#/components/schemas/CircleArea"
         - $ref: "#/components/schemas/QuadArea"
-      discriminator: { propertyName: kind }
+      discriminator:
+        propertyName: kind
+        mapping:
+          circle: "#/components/schemas/CircleArea"
+          quad: "#/components/schemas/QuadArea"
     AreaConfig:
       type: object
       required: [config_version, area]

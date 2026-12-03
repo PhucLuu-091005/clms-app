@@ -87,6 +87,14 @@ describe("docs/openapi.yaml", () => {
     expect(dbEnum("result")).toHaveLength(3);
   });
 
+  it("maps the Area discriminator to the kind values", async () => {
+    const { schemas } = (await load("docs/openapi.yaml")).components;
+    const mapping = schemas.Area.discriminator.mapping;
+    expect(Object.keys(mapping).sort()).toEqual(["circle", "quad"]);
+    expect(mapping).toEqual({ circle: "#/components/schemas/CircleArea", quad: "#/components/schemas/QuadArea" });
+    expect([schemas.CircleArea.properties.kind.enum[0], schemas.QuadArea.properties.kind.enum[0]]).toEqual(["circle", "quad"]);
+  });
+
   it("limits the password to the 72 bytes bcrypt reads", async () => {
     const { schemas } = (await load("docs/openapi.yaml")).components;
     expect(schemas.Credentials.properties.password.maxLength).toBe(72);
