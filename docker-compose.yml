@@ -102,6 +102,44 @@ services:
       timeout: 3s
       retries: 12
 
+  # Worker and notifier reuse the server image and publish no port: the watchdog endpoint is internal (D4-8).
+  worker:
+    image: clms-server
+    build: { context: ., dockerfile: Dockerfile }
+    working_dir: /app/worker
+    command: ["node", "src/main.ts"]
+    environment:
+      DATABASE_URL: postgres://clms:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/clms
+      GPS_ADAPTER_URL: http://gps-adapter:3100
+      # Fixed, so a restarted worker renews its own lease at once instead of waiting 15 s for it to expire.
+      WORKER_ID: worker-1
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      gps-adapter: { condition: service_healthy }
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3500/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  notifier:
+    image: clms-server
+    build: { context: ., dockerfile: Dockerfile }
+    working_dir: /app/worker
+    command: ["node", "src/notifier-main.ts"]
+    environment:
+      DATABASE_URL: postgres://clms:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/clms
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
+      NOTIFIER_ID: notifier-1
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3400/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
   client:
     build: { context: ., dockerfile: client/Dockerfile }
     ports: ["${CLIENT_PORT:-8080}:80"]
