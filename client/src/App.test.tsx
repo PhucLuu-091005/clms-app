@@ -1,9 +1,19 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
+
+const socket = vi.hoisted(() => ({
+  handlers: {} as Record<string, (...args: unknown[]) => void>,
+  on(event: string, fn: (...args: unknown[]) => void) {
+    this.handlers[event] = fn;
+    return this;
+  },
+  disconnect: (() => {}) as () => void,
+}));
+vi.mock("socket.io-client", () => ({ io: () => socket }));
 
 const PARENT = { id: "p1", email: "parent.a@clms.test" };
 const GOOD = "Correct-pass-1";
@@ -17,6 +27,8 @@ let children: Array<{ id: string; name: string; device_external_id: string | nul
 let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
+  socket.handlers = {};
+  socket.disconnect = vi.fn();
   session = false;
   children = [];
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
@@ -244,7 +256,8 @@ describe("review round 1", () => {
     const button = await screen.findByRole("button", { name: "Đăng xuất" });
     fetchMock.mockImplementationOnce(async () => json(503, { code: "DEGRADED", message: "x" }));
     await user.click(button);
-    expect((await screen.findByRole("alert")).textContent).toBe("Hệ thống tạm gián đoạn, thử lại sau");
+    // D4-10: under a loaded test run the default 1 s was too short.
+    expect((await screen.findByRole("alert", {}, { timeout: 5000 })).textContent).toBe("Hệ thống tạm gián đoạn, thử lại sau");
     expect(screen.getByText(PARENT.email)).toBeTruthy();
   });
 
@@ -364,5 +377,52 @@ describe("children and devices", () => {
     await user.click(await screen.findByRole("button", { name: "Thêm con" }));
     expect(fetchMock.mock.calls.some(([, i]) => i?.method === "POST" && i.body)).toBe(false);
     expect(screen.getByLabelText("Tên của bé").getAttribute("aria-invalid")).toBe("true");
+  });
+});
+
+describe("alerts (CM-67)", () => {
+  const ALERT = {
+    id: "a1",
+    child_id: "c1",
+    type: "OUT_OF_AREA",
+    status: "PENDING",
+    created_at: "2026-12-03T08:00:00.000Z",
+    delivered_at: null,
+    acked_at: null,
+  };
+  const push = (event: string, ...args: unknown[]) => act(() => socket.handlers[event]!(...args));
+  const openDashboard = async () => {
+    children = [{ id: "c1", name: "Bé An", device_external_id: "phone-child-a" }];
+    session = true;
+    open("/dashboard");
+    await screen.findByText("Bé An");
+  };
+
+  it("AC8: shows a pushed alert once even when it arrives twice, and confirms each delivery", async () => {
+    await openDashboard();
+    const delivered = vi.fn();
+    push("alert:new", ALERT, delivered);
+    push("alert:new", ALERT, delivered);
+    const list = screen.getByRole("list", { name: "Cảnh báo" });
+    expect(list.querySelectorAll("li")).toHaveLength(1);
+    expect(list.textContent).toContain("Bé An");
+    expect(list.textContent).toContain("Ra khỏi vùng an toàn");
+    expect(delivered).toHaveBeenCalledTimes(2);
+  });
+
+  it("alert:updated replaces the shown alert", async () => {
+    await openDashboard();
+    push("alert:new", ALERT, () => {});
+    push("alert:updated", { ...ALERT, status: "DELIVERED", delivered_at: "2026-12-03T08:00:01.000Z" });
+    const list = screen.getByRole("list", { name: "Cảnh báo" });
+    expect(list.querySelectorAll("li")).toHaveLength(1);
+    expect(list.textContent).toContain("Đã nhận");
+  });
+
+  it("disconnects its socket on logout", async () => {
+    await openDashboard();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Đăng xuất" }));
+    await screen.findByRole("heading", { name: "Đăng nhập" });
+    expect(socket.disconnect).toHaveBeenCalled();
   });
 });
