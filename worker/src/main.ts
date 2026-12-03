@@ -15,8 +15,14 @@ export function databasePool(): pg.Pool {
     console.error("DATABASE_URL is required");
     process.exit(2);
   }
-  // query_timeout keeps a hung database from stalling a tick forever.
-  const pool = new pg.Pool({ connectionString, connectionTimeoutMillis: 2000, query_timeout: 2000 });
+  // The server-side limits end a lock wait in Postgres itself, so a timed-out transaction does not keep its row locks;
+  // query_timeout still covers a database that stops answering.
+  const pool = new pg.Pool({
+    connectionString,
+    connectionTimeoutMillis: 2000,
+    query_timeout: 2000,
+    options: "-c statement_timeout=2000 -c lock_timeout=1500",
+  });
   // An idle client lost on a DB restart emits 'error'; unhandled, it would kill the process.
   pool.on("error", (err) => console.error("pg pool error:", err.message));
   return pool;

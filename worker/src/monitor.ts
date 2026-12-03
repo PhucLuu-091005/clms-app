@@ -88,9 +88,9 @@ export function createMonitor({ pool, workerId, areaCheck, fetchFix, now = Date.
   }
 
   async function cycle(w: Watched): Promise<void> {
+    const start = performance.now();
     const token: string | undefined = (await pool.query(ACQUIRE, [w.child_id, workerId])).rows[0]?.token;
     if (!token) return;
-    const start = performance.now();
     let verdict: Verdict;
     try {
       verdict = await decide(w);
@@ -100,6 +100,8 @@ export function createMonitor({ pool, workerId, areaCheck, fetchFix, now = Date.
     }
     const latencyMs = performance.now() - start;
     const client = await pool.connect();
+    // A checked-out client has no pool listener; an unheard 'error' on a lost connection would kill the worker.
+    client.on("error", (err) => console.error("decision client:", err.message));
     try {
       await writeDecision(client, { ...verdict, childId: w.child_id, sessionId: w.session_id, areaId: w.area_id, workerId, token, latencyMs });
       client.release();
