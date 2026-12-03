@@ -3,7 +3,7 @@ import { COOLDOWN_MS, createFaultManager, probeChecker, type FaultEvent } from "
 import { CHECKER_TIMEOUT_MS, split, type Checker, type Votes } from "./splitter.ts";
 import { selfCheckingVote, type Channel, type Decision } from "./voter.ts";
 
-export type AreaDecision = Decision & { votes: Votes };
+export type AreaDecision = Decision & { votes: Votes; events: FaultEvent[] };
 
 export interface AreaCheckOptions {
   urls?: Record<Checker, string>;
@@ -28,19 +28,27 @@ export function createAreaCheck({
   record,
   channels,
 }: AreaCheckOptions = {}) {
+  // observe() emits synchronously, so events seen while `sink` is set belong to that one check.
+  let sink: FaultEvent[] | undefined;
   const faults = createFaultManager({
     probe: (c) => probeChecker(urls[c], { timeoutMs, fetch: fetchFn }),
     cooldownMs,
     now,
-    record,
+    record: (event) => (sink ? sink.push(event) : record?.(event)),
   });
   return {
     faults,
     async check(point: CheckPoint, area: CheckArea): Promise<AreaDecision> {
       void faults.recover();
       const { votes } = await split({ point, area }, { urls, timeoutMs, fetch: fetchFn, isolated: faults.isolated() });
-      faults.observe(votes);
-      return { ...(await selfCheckingVote(votes, { channels })), votes };
+      const events: FaultEvent[] = [];
+      sink = events;
+      try {
+        faults.observe(votes);
+      } finally {
+        sink = undefined;
+      }
+      return { ...(await selfCheckingVote(votes, { channels })), votes, events };
     },
   };
 }
