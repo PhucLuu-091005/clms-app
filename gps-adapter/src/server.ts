@@ -7,11 +7,12 @@ import { fetchFix, type FixResult } from "./client.ts";
 export function createAdapter(cloudUrl: string, breaker = createBreaker()): http.Server {
   async function getFix(deviceId: string): Promise<FixResult> {
     const start = performance.now();
-    if (!breaker.allow()) {
+    const report = breaker.allow();
+    if (!report) {
       return { status: "CIRCUIT_OPEN", attempts: 0, elapsed_ms: Math.round(performance.now() - start) };
     }
     const result = await fetchFix(cloudUrl, deviceId);
-    breaker.record(result.status === "OK" ? "success" : result.status === "NOT_FOUND" ? "ignore" : "failure");
+    report(result.status === "OK" ? "success" : result.status === "NOT_FOUND" ? "ignore" : "failure");
     return result;
   }
 
