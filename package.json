@@ -17,12 +17,13 @@
     "shared"
   ],
   "scripts": {
-    "test": "npm run test:node && npm run test:python",
+    "test": "npm run test:node && npm run test:python && npm run test:isolation",
     "test:node": "npm run test --workspaces --if-present",
     "test:python": "python3 -m unittest discover -s checkers/b -t checkers/b && python3 -m unittest discover -s watchdog -t watchdog",
     "lint": "eslint .",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "build": "npm run build --workspaces --if-present"
+    "build": "npm run build --workspaces --if-present",
+    "test:isolation": "node --test scripts/*.test.mjs && node scripts/check-isolation.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
