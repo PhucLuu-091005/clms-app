@@ -3,6 +3,7 @@ import express from "express";
 import pg from "pg";
 // Node runs this file directly (type stripping), so relative imports need the .ts extension.
 import { fail, privateAuthRoutes, publicAuthRoutes, requireAuth } from "./auth.ts";
+import { childRoutes } from "./children.ts";
 
 export function createApp(pool: pg.Pool, jwtSecret: string): express.Express {
   const app = express();
@@ -19,6 +20,7 @@ export function createApp(pool: pg.Pool, jwtSecret: string): express.Express {
   // The body is parsed only after the session check, so an anonymous caller gets 401 and costs no parsing.
   app.use(requireAuth(jwtSecret), express.json());
   app.use(privateAuthRoutes(pool));
+  app.use(childRoutes(pool));
   app.use((_req, res) => fail(res, 404, "NOT_FOUND", "No such route"));
   // Express treats a handler as an error handler only when it declares 4 parameters.
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
