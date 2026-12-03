@@ -36,6 +36,20 @@ services:
       timeout: 3s
       retries: 12
 
+  # Reuses the server image: gps-adapter has no dependencies of its own.
+  gps-adapter:
+    image: clms-server
+    build: { context: ., dockerfile: Dockerfile }
+    working_dir: /app/gps-adapter
+    command: ["node", "src/server.ts"]
+    environment:
+      GPS_CLOUD_URL: http://gps-cloud:3200
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
   client:
     build: { context: ., dockerfile: client/Dockerfile }
     ports: ["${CLIENT_PORT:-8080}:80"]
