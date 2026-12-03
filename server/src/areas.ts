@@ -1,27 +1,21 @@
 import type express from "express";
 import type pg from "pg";
 import { fail } from "./auth.ts";
-import { isDegenerate, isSelfCrossing, longestSpan, type Point } from "./geometry.ts";
+import type { Area, AreaValidationReason as Reason, Point, QuadArea } from "../../shared/src/api.ts";
+import { R, isDegenerate, isSelfCrossing, longestSpan, quadArea } from "./geometry.ts";
 
-type Area = { kind: "circle"; center: Point; radius_m: number } | { kind: "quad"; corners: Point[] };
-type Reason =
-  | "RADIUS_RANGE"
-  | "COORD_RANGE"
-  | "NOT_FINITE"
-  | "QUAD_CORNERS"
-  | "QUAD_SELF_CROSSING"
-  | "QUAD_DEGENERATE"
-  | "AREA_TOO_LARGE"
-  | "KIND";
+// Web Mercator (the Leaflet map) ends at about 85.05 degrees; the limit also keeps every area off the poles.
+const MAX_LAT = 85;
 
 const MESSAGES: Record<Reason, string> = {
   RADIUS_RANGE: "radius_m must be 10 to 5000",
-  COORD_RANGE: "lat must be -90 to 90 and lon -180 to 180",
+  COORD_RANGE: "lat must be -85 to 85 and lon -180 to 180",
   NOT_FINITE: "must be a finite number",
   QUAD_CORNERS: "a quad needs exactly 4 corners",
   QUAD_SELF_CROSSING: "the quad edges must not cross or touch",
   QUAD_DEGENERATE: "the quad has a repeated corner or three corners on one line",
-  AREA_TOO_LARGE: "no two corners may be more than 5000 m apart",
+  AREA_TOO_LARGE: "the area must be at most 5000 m across and must not cross longitude 180",
+  AREA_TOO_SMALL: "the quad must cover at least 314 m2, like a circle of 10 m",
   KIND: "kind must be circle (center, radius_m) or quad (corners)",
 };
 
@@ -43,22 +37,28 @@ function num(value: unknown, field: string, min: number, max: number, reason: Re
 
 function point(value: unknown, field: string): Point {
   const p = (value ?? {}) as Record<string, unknown>;
-  return { lat: num(p.lat, `${field}.lat`, -90, 90, "COORD_RANGE"), lon: num(p.lon, `${field}.lon`, -180, 180, "COORD_RANGE") };
+  return { lat: num(p.lat, `${field}.lat`, -MAX_LAT, MAX_LAT, "COORD_RANGE"), lon: num(p.lon, `${field}.lon`, -180, 180, "COORD_RANGE") };
 }
 
 // Builds a fresh object, so unknown properties never reach the database or the response.
 function readArea(body: unknown): Area {
   const b = (body && typeof body === "object" && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
   if (b.kind === "circle" && b.corners === undefined) {
-    return { kind: "circle", center: point(b.center, "center"), radius_m: num(b.radius_m, "radius_m", 10, 5000, "RADIUS_RANGE") };
+    const center = point(b.center, "center");
+    const radius_m = num(b.radius_m, "radius_m", 10, 5000, "RADIUS_RANGE");
+    const lonReach = (radius_m / (R * Math.cos((center.lat * Math.PI) / 180)) / Math.PI) * 180;
+    if (Math.abs(center.lon) + lonReach >= 180) throw new Invalid("radius_m", "AREA_TOO_LARGE");
+    return { kind: "circle", center, radius_m };
   }
   if (b.kind !== "quad" || b.center !== undefined || b.radius_m !== undefined) throw new Invalid("kind", "KIND");
   if (!Array.isArray(b.corners) || b.corners.length !== 4) throw new Invalid("corners", "QUAD_CORNERS");
-  const corners = b.corners.map((c, i) => point(c, `corners[${i}]`));
+  const corners = b.corners.map((c, i) => point(c, `corners[${i}]`)) as QuadArea["corners"];
   // 1 µm absorbs float error, so a span drawn at exactly 5000 m passes.
   if (longestSpan(corners) > 5000 + 1e-6) throw new Invalid("corners", "AREA_TOO_LARGE");
   if (isDegenerate(corners)) throw new Invalid("corners", "QUAD_DEGENERATE");
   if (isSelfCrossing(corners)) throw new Invalid("corners", "QUAD_SELF_CROSSING");
+  // π·10², the smallest circle: with 5 to 10 m GPS error a smaller area always reads OUTSIDE.
+  if (quadArea(corners) < Math.PI * 100) throw new Invalid("corners", "AREA_TOO_SMALL");
   return { kind: "quad", corners };
 }
 
@@ -66,7 +66,7 @@ type AreaRow = { center_lat: number; center_lon: number; radius_m: number | null
 
 function toArea(row: AreaRow): Area {
   return row.radius_m === null
-    ? { kind: "quad", corners: row.quad_lat.map((lat, i) => ({ lat, lon: row.quad_lon[i]! })) }
+    ? { kind: "quad", corners: row.quad_lat.map((lat, i) => ({ lat, lon: row.quad_lon[i]! })) as QuadArea["corners"] }
     : { kind: "circle", center: { lat: row.center_lat, lon: row.center_lon }, radius_m: row.radius_m };
 }
 

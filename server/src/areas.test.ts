@@ -14,6 +14,10 @@ const circle = (radius_m: unknown, center: unknown = pt(10.7721, 106.6602)) => (
 const quad = (...corners: unknown[]) => ({ kind: "quad", corners });
 const SQUARE = [pt(10.77, 106.65), pt(10.77, 106.67), pt(10.78, 106.67), pt(10.78, 106.65)];
 const [A, B, C, D] = SQUARE;
+const square = (m: number) => {
+  const dlon = deg(m) / Math.cos((10.77 * Math.PI) / 180);
+  return [pt(10.77, 106.66), pt(10.77, 106.66 + dlon), pt(10.77 + deg(m), 106.66 + dlon), pt(10.77 + deg(m), 106.66)];
+};
 
 describe.skipIf(!testDatabaseUrl)("area API", () => {
   let db: Awaited<ReturnType<typeof freshDatabase>>;
@@ -28,6 +32,8 @@ describe.skipIf(!testDatabaseUrl)("area API", () => {
     await migrate(db.client);
     await seed(db.client);
     pool = new pg.Pool({ connectionString: db.url, max: 20 });
+    // pool.end() resolves before every socket closes, so DROP DATABASE WITH (FORCE) can still hit a closing client.
+    pool.on("error", () => {});
     server = await new Promise((resolve) => {
       const s = createApp(pool, SECRET).listen(0, "127.0.0.1", () => resolve(s));
     });
@@ -88,6 +94,8 @@ describe.skipIf(!testDatabaseUrl)("area API", () => {
 
     it.each([
       ["clockwise", [D, C, B, A]],
+      ["18 m x 18 m (324 m2)", square(18)],
+      ["lat 85", [pt(85, 0), pt(85, 0.01), pt(84.999, 0.01), pt(84.999, 0)]],
       ["concave", [pt(10.7721, 106.6602), pt(10.7721, 106.66294636), pt(10.77299932, 106.66157318), pt(10.77479796, 106.6602)]],
     ])("accepts a %s simple quad", async (_name, corners) => {
       const res = await put(await addChild(), quad(...corners));
@@ -107,6 +115,10 @@ describe.skipIf(!testDatabaseUrl)("area API", () => {
       ["corner not an object", quad(A, B, null, D), "corners[2].lat", "NOT_FINITE"],
       ["corner lon 200", quad(A, B, C, pt(10.78, 200)), "corners[3].lon", "COORD_RANGE"],
       ["lat 91", circle(100, pt(91, 106)), "center.lat", "COORD_RANGE"],
+      ["centre above the map limit of 85", circle(100, pt(85.01, 0)), "center.lat", "COORD_RANGE"],
+      ["corner below the map limit of -85", quad(pt(-85.5, 0), pt(-85.5, 0.001), pt(-85.49, 0.001), pt(-85.49, 0)), "corners[0].lat", "COORD_RANGE"],
+      ["circle across the antimeridian", circle(5000, pt(0, 179.99)), "radius_m", "AREA_TOO_LARGE"],
+      ["quad below 314 m2", quad(...square(17)), "corners", "AREA_TOO_SMALL"],
       ["lon -180.5", circle(100, pt(10, -180.5)), "center.lon", "COORD_RANGE"],
       ["radius as a string", circle("100"), "radius_m", "NOT_FINITE"],
       ["no radius", { kind: "circle", center: pt(10, 106) }, "radius_m", "NOT_FINITE"],
