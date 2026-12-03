@@ -67,20 +67,25 @@ export function publicAuthRoutes(pool: pg.Pool, secret: string): express.Router 
   return router;
 }
 
+export function sessionParentId(cookieHeader: string | undefined, secret: string): string | undefined {
+  const token = cookieHeader
+    ?.split(/;\s*/)
+    .find((c) => c.startsWith(`${COOKIE}=`))
+    ?.slice(COOKIE.length + 1);
+  let sub: unknown;
+  try {
+    sub = (jwt.verify(token ?? "", secret, { algorithms: ["HS256"] }) as jwt.JwtPayload).sub;
+  } catch {
+    return undefined;
+  }
+  return typeof sub === "string" && UUID.test(sub) ? sub : undefined;
+}
+
 export function requireAuth(secret: string): express.RequestHandler {
   return (req, res, next) => {
-    const token = req.headers.cookie
-      ?.split(/;\s*/)
-      .find((c) => c.startsWith(`${COOKIE}=`))
-      ?.slice(COOKIE.length + 1);
-    let sub: unknown;
-    try {
-      sub = (jwt.verify(token ?? "", secret, { algorithms: ["HS256"] }) as jwt.JwtPayload).sub;
-    } catch {
-      sub = undefined;
-    }
-    if (typeof sub !== "string" || !UUID.test(sub)) return fail(res, 401, "UNAUTHORIZED", "Log in first");
-    res.locals.parentId = sub;
+    const parentId = sessionParentId(req.headers.cookie, secret);
+    if (!parentId) return fail(res, 401, "UNAUTHORIZED", "Log in first");
+    res.locals.parentId = parentId;
     next();
   };
 }

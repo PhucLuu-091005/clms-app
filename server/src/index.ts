@@ -7,6 +7,8 @@ import { childRoutes } from "./children.ts";
 
 export function createApp(pool: pg.Pool, jwtSecret: string): express.Express {
   const app = express();
+  // One proxy (nginx) sits in front; req.ip must be the client address for the audit log.
+  app.set("trust proxy", 1);
   app.get("/health", async (_req, res) => {
     try {
       await pool.query("SELECT 1");

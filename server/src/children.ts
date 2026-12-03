@@ -1,16 +1,15 @@
 import express from "express";
 import type pg from "pg";
-import { UUID, fail } from "./auth.ts";
+import { fail } from "./auth.ts";
+import { CHILD_SELECT, childGuard } from "./ownership.ts";
 
 const EXTERNAL_ID = /^[A-Za-z0-9._-]{1,64}$/;
-const SELECT = `SELECT c.id, c.name, d.external_id AS device_external_id
-  FROM children c LEFT JOIN devices d ON d.child_id = c.id`;
 
 export function childRoutes(pool: pg.Pool): express.Router {
   const router = express.Router();
 
   router.get("/children", async (_req, res) => {
-    const { rows } = await pool.query(`${SELECT} WHERE c.parent_id = $1 ORDER BY c.created_at, c.id`, [
+    const { rows } = await pool.query(`${CHILD_SELECT} WHERE c.parent_id = $1 ORDER BY c.created_at, c.id`, [
       res.locals.parentId,
     ]);
     res.json(rows);
@@ -26,22 +25,14 @@ export function childRoutes(pool: pg.Pool): express.Router {
     res.status(201).json(rows[0]);
   });
 
-  // Another parent's child and a malformed id both answer 404, so a caller learns nothing about which ids exist.
-  async function findOwn(childId: string, parentId: string) {
-    if (!UUID.test(childId)) return undefined;
-    const { rows } = await pool.query(`${SELECT} WHERE c.id = $1 AND c.parent_id = $2`, [childId, parentId]);
-    return rows[0];
-  }
+  router.param("childId", childGuard(pool));
 
-  router.get("/children/:childId", async (req, res) => {
-    const child = await findOwn(req.params.childId, res.locals.parentId);
-    if (!child) return fail(res, 404, "NOT_FOUND", "No such child");
-    res.json(child);
+  router.get("/children/:childId", (_req, res) => {
+    res.json(res.locals.child);
   });
 
   router.put("/children/:childId/device", async (req, res) => {
-    const child = await findOwn(req.params.childId, res.locals.parentId);
-    if (!child) return fail(res, 404, "NOT_FOUND", "No such child");
+    const child = res.locals.child;
     const externalId = typeof req.body?.external_id === "string" ? req.body.external_id.trim().toLowerCase() : "";
     if (!EXTERNAL_ID.test(externalId)) {
       return fail(res, 400, "VALIDATION", "external_id must be 1 to 64 characters of A-Z a-z 0-9 . _ -");
