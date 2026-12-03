@@ -13,6 +13,7 @@ export type AreaValidationReason =
   | "QUAD_SELF_CROSSING"
   | "QUAD_DEGENERATE"
   | "AREA_TOO_LARGE"
+  | "AREA_TOO_SMALL"
   | "KIND";
 export interface Credentials { email: string; password: string }
 export interface Parent { id: string; email: string }

@@ -57,6 +57,11 @@ describe("docs/openapi.yaml", () => {
     expect(components.schemas.ErrorCode.enum).toContain("INTERNAL");
   });
 
+  it("documents 503 on the area read", async () => {
+    const { paths } = await load("docs/openapi.yaml");
+    expect(Object.keys(paths["/children/{childId}/area"]?.get?.responses ?? {})).toContain("503");
+  });
+
   it("documents 409 on the alert ack", async () => {
     const { paths } = await load("docs/openapi.yaml");
     expect(Object.keys(paths["/alerts/{alertId}/ack"]?.post?.responses ?? {})).toContain("409");
@@ -104,7 +109,7 @@ describe("docs/openapi.yaml", () => {
 
   it("lists every area 400 reason and returns it in the area PUT details", async () => {
     const reasons: AreaValidationReason[] = [
-      "RADIUS_RANGE", "COORD_RANGE", "NOT_FINITE", "QUAD_CORNERS", "QUAD_SELF_CROSSING", "QUAD_DEGENERATE", "AREA_TOO_LARGE", "KIND",
+      "RADIUS_RANGE", "COORD_RANGE", "NOT_FINITE", "QUAD_CORNERS", "QUAD_SELF_CROSSING", "QUAD_DEGENERATE", "AREA_TOO_LARGE", "AREA_TOO_SMALL", "KIND",
     ];
     const doc = (await SwaggerParser.dereference(path("docs/openapi.yaml"))) as unknown as Doc;
     expect(doc.components.schemas.AreaValidationReason.enum).toEqual(reasons);
