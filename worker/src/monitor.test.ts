@@ -182,6 +182,32 @@ describe.skipIf(!testDatabaseUrl)("createMonitor", () => {
     expect(await alerts()).toEqual([{ type: "OUT_OF_AREA", closed: false }]);
   });
 
+  it("D4-1: a database connection lost in the middle of the write is logged, and the next tick decides", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const uncaught = vi.fn();
+    process.on("uncaughtException", uncaught);
+    const blocker = await pool.connect();
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query("SELECT 1 FROM monitoring_sessions FOR UPDATE");
+      const m = monitor();
+      const tick = m.tick();
+      const waiting = "pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
+      await vi.waitFor(async () => expect(await count(pool, waiting)).toBe(1));
+      await pool.query(`SELECT pg_terminate_backend(pid) FROM ${waiting}`);
+      await tick;
+      await blocker.query("ROLLBACK");
+      await m.tick();
+      await new Promise((r) => setImmediate(r));
+      expect(uncaught).not.toHaveBeenCalled();
+      expect(await count(pool, "decisions")).toBe(1);
+    } finally {
+      blocker.release();
+      process.off("uncaughtException", uncaught);
+      error.mockRestore();
+    }
+  });
+
   it("a failing database makes tick() reject, so the loop can log it and go on", async () => {
     const broken = { query: () => Promise.reject(new Error("db down")) } as unknown as pg.Pool;
     await expect(createMonitor({ pool: broken, workerId: "w1", areaCheck: { check }, fetchFix }).tick()).rejects.toThrow("db down");
