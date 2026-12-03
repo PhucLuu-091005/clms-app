@@ -49,6 +49,12 @@ describe("fetchFix", () => {
     expect(cloud.hits).toBe(2);
   });
 
+  it("accepts recorded_at with fractional seconds", async () => {
+    const fix = { ...FIX, recorded_at: "2026-12-03T01:02:03.456Z" };
+    const cloud = await fakeCloud((_n, res) => json(res, 200, fix));
+    expect((await timed(cloud.url)).result).toMatchObject({ status: "OK", fix });
+  });
+
   it("returns OK when the retry after a 500 succeeds", async () => {
     const cloud = await fakeCloud((n, res) => json(res, n === 1 ? 500 : 200, FIX));
     expect((await timed(cloud.url)).result).toMatchObject({ status: "OK", fix: FIX, attempts: 2 });
@@ -59,6 +65,10 @@ describe("fetchFix", () => {
     ["non-numeric lat", (res: http.ServerResponse) => json(res, 200, { ...FIX, lat: "x" })],
     ["missing lon", (res: http.ServerResponse) => json(res, 200, { ...FIX, lon: undefined })],
     ["missing recorded_at", (res: http.ServerResponse) => json(res, 200, { ...FIX, recorded_at: undefined })],
+    ["unparseable recorded_at", (res: http.ServerResponse) => json(res, 200, { ...FIX, recorded_at: "garbage" })],
+    ["recorded_at without Z", (res: http.ServerResponse) => json(res, 200, { ...FIX, recorded_at: "2026-12-03T01:02:03" })],
+    ["recorded_at with an offset", (res: http.ServerResponse) => json(res, 200, { ...FIX, recorded_at: "2026-12-03T08:02:03+07:00" })],
+    ["impossible recorded_at", (res: http.ServerResponse) => json(res, 200, { ...FIX, recorded_at: "2026-13-45T99:99:99Z" })],
     ["another device_id", (res: http.ServerResponse) => json(res, 200, { ...FIX, device_id: "kid-2" })],
     ["JSON null", (res: http.ServerResponse) => json(res, 200, null)],
   ])("returns BAD_RESPONSE and no fix for %s", async (_name, reply) => {
