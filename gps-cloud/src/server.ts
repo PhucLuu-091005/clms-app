@@ -92,7 +92,9 @@ export function createCloud(devices: Device[], now: () => number = Date.now): ht
       if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
         return send(415, { error: "UNSUPPORTED_MEDIA_TYPE" });
       }
-      const text = await readCapped(req);
+      // A client that drops mid-body rejects the read; unhandled, that rejection would stop the process.
+      const text = await readCapped(req).catch(() => null);
+      if (text === null) return;
       if (text === undefined) {
         // The rest of the body is never read, so the connection cannot be reused.
         res.setHeader("connection", "close");

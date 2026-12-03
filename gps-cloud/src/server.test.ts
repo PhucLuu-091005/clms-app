@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,12 +19,13 @@ async function cloud() {
     server.closeAllConnections();
     server.close();
   });
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const port = (server.address() as AddressInfo).port;
+  const base = `http://127.0.0.1:${port}`;
   const get = (path: string) => fetch(base + path);
   const control = (body: unknown, headers: Record<string, string> = { "content-type": "application/json" }) =>
     fetch(`${base}/control`, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) });
   const latest = async (id = "phone-child-a") => (await get(`/devices/${id}/latest`)).json();
-  return { get, control, latest, advance: (ms: number) => (t += ms) };
+  return { port, get, control, latest, advance: (ms: number) => (t += ms) };
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -170,6 +171,18 @@ describe("control API", () => {
     const c = await cloud();
     const res = await c.control({ fault: "none", pad: "x".repeat(4096) });
     expect(res.status).toBe(413);
+  });
+
+  it("stays up when a client drops the connection mid-body", async () => {
+    const c = await cloud();
+    const socket = net.connect(c.port, "127.0.0.1");
+    await new Promise((resolve) => socket.once("connect", resolve));
+    socket.write("POST /control HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"fault\":");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    socket.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect((await c.get("/health")).status).toBe(200);
+    expect(await (await c.get("/control/state")).json()).toMatchObject({ fault: "none" });
   });
 
   it("answers 415 when the body is not sent as JSON", async () => {
