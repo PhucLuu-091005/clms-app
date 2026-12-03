@@ -28,26 +28,18 @@ export function createAreaCheck({
   record,
   channels,
 }: AreaCheckOptions = {}) {
-  // observe() emits synchronously, so events seen while `sink` is set belong to that one check.
-  let sink: FaultEvent[] | undefined;
   const faults = createFaultManager({
     probe: (c) => probeChecker(urls[c], { timeoutMs, fetch: fetchFn }),
     cooldownMs,
     now,
-    record: (event) => (sink ? sink.push(event) : record?.(event)),
+    record,
   });
   return {
     faults,
     async check(point: CheckPoint, area: CheckArea): Promise<AreaDecision> {
       void faults.recover();
       const { votes } = await split({ point, area }, { urls, timeoutMs, fetch: fetchFn, isolated: faults.isolated() });
-      const events: FaultEvent[] = [];
-      sink = events;
-      try {
-        faults.observe(votes);
-      } finally {
-        sink = undefined;
-      }
+      const events = faults.observe(votes);
       return { ...(await selfCheckingVote(votes, { channels })), votes, events };
     },
   };
