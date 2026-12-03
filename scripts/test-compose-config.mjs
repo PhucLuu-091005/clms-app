@@ -16,7 +16,7 @@ test(".env is ignored and .env.example is tracked", () => {
 test("compose reads each secret from .env and holds no literal value", () => {
   const compose = read("docker-compose.yml");
   const withoutRefs = compose.replace(/\$\{[^}]*\}/g, "");
-  for (const name of ["POSTGRES_PASSWORD", "JWT_SECRET"]) {
+  for (const name of ["POSTGRES_PASSWORD", "JWT_SECRET", "INTERNAL_TOKEN"]) {
     assert.match(compose, new RegExp(`\\$\\{${name}:\\?[^}]*\\}`));
     assert.doesNotMatch(withoutRefs, new RegExp(`${name}[:=][ \\t]*\\S`));
   }
@@ -24,7 +24,7 @@ test("compose reads each secret from .env and holds no literal value", () => {
 
 test(".env.example defines every required variable", () => {
   const example = read(".env.example");
-  for (const name of ["POSTGRES_PASSWORD", "JWT_SECRET", "CLIENT_PORT"]) {
+  for (const name of ["POSTGRES_PASSWORD", "JWT_SECRET", "INTERNAL_TOKEN", "CLIENT_PORT"]) {
     assert.match(example, new RegExp(`^${name}=`, "m"));
   }
 });
@@ -44,12 +44,21 @@ test("gps-cloud restarts and reads GPS_CLOUD_DEVICES from .env", () => {
 });
 
 // Only the worker calls the checkers, and they have no login (D2-3).
-test("checkers A, B and C publish no port and have a healthcheck", () => {
+// The notifier's watchdog endpoint is for the compose network only (D4-8).
+test("checkers, worker and notifier publish no port and have a healthcheck", () => {
   const compose = read("docker-compose.yml");
-  for (const name of ["checker-a", "checker-b", "checker-c"]) {
+  for (const name of ["checker-a", "checker-b", "checker-c", "worker", "notifier"]) {
     const service = compose.split(new RegExp(`^  ${name}:\\n`, "m"))[1].split(/\n\n/)[0];
     assert.doesNotMatch(service, /^\s+ports:/m, name);
     assert.match(service, /healthcheck:/, name);
     assert.match(service, /restart: unless-stopped/, name);
+  }
+});
+
+// A first tick against checkers that are not up yet gives TIMEOUT votes and isolates them for 30 s.
+test("the worker waits for healthy checkers", () => {
+  const service = read("docker-compose.yml").split(/^  worker:\n/m)[1].split(/\n\n/)[0];
+  for (const name of ["checker-a", "checker-b", "checker-c"]) {
+    assert.match(service, new RegExp(`${name}: \\{ condition: service_healthy \\}`), name);
   }
 });

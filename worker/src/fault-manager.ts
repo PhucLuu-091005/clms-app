@@ -33,7 +33,9 @@ export function createFaultManager({ probe, cooldownMs = COOLDOWN_MS, now = Date
   return {
     isolated: () => new Set(CHECKERS.filter((c) => state[c].isolatedAt !== undefined)),
 
-    observe(votes: Votes): void {
+    // Returns its events instead of recording them: the caller stores them with the decision they belong to.
+    observe(votes: Votes): FaultEvent[] {
+      const events: FaultEvent[] = [];
       const majority = channelCount(votes);
       for (const c of CHECKERS) {
         const s = state[c];
@@ -46,12 +48,13 @@ export function createFaultManager({ probe, cooldownMs = COOLDOWN_MS, now = Date
           continue;
         }
         s.faults++;
-        emit({ checker: c, kind, detail: `${s.faults} in a row` });
+        events.push({ checker: c, kind, detail: `${s.faults} in a row` });
         if (s.faults >= FAULT_LIMIT) {
           s.isolatedAt = now();
-          emit({ checker: c, kind: "ISOLATED", detail: `after ${FAULT_LIMIT} consecutive faults` });
+          events.push({ checker: c, kind: "ISOLATED", detail: `after ${FAULT_LIMIT} consecutive faults` });
         }
       }
+      return events;
     },
 
     // Runs outside the decision cycle, so a slow probe never eats the F-5 budget.

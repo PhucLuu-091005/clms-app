@@ -1,11 +1,24 @@
-import type { Child } from "@clms/shared";
+import type { Alert, AlertStatus, AlertType, Child, ClientToServerEvents, ServerToClientEvents } from "@clms/shared";
 import { useEffect, useState, type FormEvent } from "react";
+import { io, type Socket } from "socket.io-client";
 import { ApiFailure, OUTAGE, api } from "../api";
 import { useAuth } from "../auth";
 
 const NAME_ERROR = "Nhập tên của bé, tối đa 100 ký tự";
 const DEVICE_ERROR = "Mã thiết bị gồm 1 đến 64 ký tự: chữ, số, dấu chấm, gạch dưới hoặc gạch ngang";
 const DEVICE_TAKEN = "Thiết bị này đã được gắn cho bé khác";
+const SOCKET_RETRY_MS = 3000;
+const ALERT_TYPE: Record<AlertType, string> = {
+  OUT_OF_AREA: "Ra khỏi vùng an toàn",
+  SIGNAL_LOST: "Mất tín hiệu",
+  MONITORING_FAULT: "Lỗi hệ thống giám sát",
+};
+const ALERT_STATUS: Record<AlertStatus, string> = {
+  PENDING: "Mới",
+  DELIVERED: "Đã nhận",
+  ACKED: "Đã xác nhận",
+  CANCELLED: "Đã huỷ",
+};
 
 interface FieldFormProps {
   id: string;
@@ -65,9 +78,36 @@ export function Dashboard() {
   const [failed, setFailed] = useState(false);
   const [children, setChildren] = useState<Child[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
+  // Keyed by id: the notifier resends until a delivered() lands, so one alert can arrive more than once.
+  const [alerts, setAlerts] = useState<Record<string, Alert>>({});
+  const [socketDown, setSocketDown] = useState(false);
 
   useEffect(() => {
     api.children().then(setChildren, () => setLoadFailed(true));
+  }, []);
+
+  useEffect(() => {
+    const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io();
+    const keep = (alert: Alert) => setAlerts((all) => ({ ...all, [alert.id]: alert }));
+    socket.on("alert:new", (alert, delivered) => {
+      keep(alert);
+      delivered();
+    });
+    socket.on("alert:updated", keep);
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    socket.on("connect", () => setSocketDown(false));
+    // socket.io-client does not retry a handshake the server refused, so a short DB outage would end the push for good.
+    socket.on("connect_error", (err) => {
+      if (err.message === "UNAUTHORIZED") return void onLogout();
+      setSocketDown(true);
+      clearTimeout(retry);
+      retry = setTimeout(() => socket.connect(), SOCKET_RETRY_MS);
+    });
+    // Unmounting on logout or session end closes the socket, so no alert reaches a logged-out page.
+    return () => {
+      clearTimeout(retry);
+      socket.disconnect();
+    };
   }, []);
 
   const replace = (child: Child) => setChildren((list) => list?.map((c) => (c.id === child.id ? child : c)) ?? null);
@@ -86,7 +126,17 @@ export function Dashboard() {
     <main className="card">
       <h1>CLMS</h1>
       <p>{parent?.email}</p>
-      {(failed || loadFailed) && <p role="alert" className="form-error">{OUTAGE}</p>}
+      {(failed || loadFailed || socketDown) && <p role="alert" className="form-error">{OUTAGE}</p>}
+      {Object.keys(alerts).length > 0 && (
+        <ul aria-label="Cảnh báo">
+          {Object.values(alerts).map((a) => (
+            <li key={a.id}>
+              <strong>{ALERT_TYPE[a.type]}</strong>: {children?.find((c) => c.id === a.child_id)?.name ?? a.child_id} (
+              {ALERT_STATUS[a.status]})
+            </li>
+          ))}
+        </ul>
+      )}
       <h2>Các bé</h2>
       <ul>
         {children?.map((c) => (
