@@ -26,11 +26,12 @@ const MESSAGES: Record<Reason, string> = {
 };
 
 class Invalid extends Error {
-  constructor(
-    readonly field: string,
-    readonly reason: Reason,
-  ) {
+  readonly field: string;
+  readonly reason: Reason;
+  constructor(field: string, reason: Reason) {
     super(`${field}: ${MESSAGES[reason]}`);
+    this.field = field;
+    this.reason = reason;
   }
 }
 
