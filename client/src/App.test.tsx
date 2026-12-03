@@ -12,6 +12,7 @@ const socket = vi.hoisted(() => ({
     return this;
   },
   disconnect: (() => {}) as () => void,
+  connect: (() => {}) as () => void,
 }));
 vi.mock("socket.io-client", () => ({ io: () => socket }));
 
@@ -29,6 +30,7 @@ let fetchMock: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   socket.handlers = {};
   socket.disconnect = vi.fn();
+  socket.connect = vi.fn();
   session = false;
   children = [];
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
@@ -417,6 +419,29 @@ describe("alerts (CM-67)", () => {
     const list = screen.getByRole("list", { name: "Cảnh báo" });
     expect(list.querySelectorAll("li")).toHaveLength(1);
     expect(list.textContent).toContain("Đã nhận");
+  });
+
+  it("retries a socket refused with UNAVAILABLE and shows the outage message until it connects", async () => {
+    await openDashboard();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      push("connect_error", new Error("UNAVAILABLE"));
+      expect(screen.getByRole("alert").textContent).toBe("Hệ thống tạm gián đoạn, thử lại sau");
+      expect(socket.connect).not.toHaveBeenCalled();
+      act(() => void vi.advanceTimersByTime(3000));
+      expect(socket.connect).toHaveBeenCalledTimes(1);
+      push("connect");
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("goes to the login page when the socket is refused with UNAUTHORIZED", async () => {
+    await openDashboard();
+    push("connect_error", new Error("UNAUTHORIZED"));
+    expect(await screen.findByRole("heading", { name: "Đăng nhập" })).toBeTruthy();
+    expect(socket.connect).not.toHaveBeenCalled();
   });
 
   it("disconnects its socket on logout", async () => {
