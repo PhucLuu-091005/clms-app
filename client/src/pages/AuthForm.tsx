@@ -1,14 +1,19 @@
 import type { Credentials } from "@clms/shared";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { messageFor } from "../api";
+import { ApiFailure, messageFor } from "../api";
 
 type Errors = Partial<Record<keyof Credentials, string>>;
 
+const EMAIL_ERROR = "Nhập một địa chỉ email hợp lệ";
+const PASSWORD_ERROR = "Mật khẩu dài từ 8 đến 72 ký tự và không quá 72 byte";
+
+// Same rules as the server, which stays the authority.
 function validate({ email, password }: Credentials): Errors {
   const errors: Errors = {};
-  if (!/^[^\s@]+@[^\s@]+$/.test(email) || email.length > 254) errors.email = "Nhập một địa chỉ email hợp lệ";
-  if (password.length < 8 || password.length > 72) errors.password = "Mật khẩu dài từ 8 đến 72 ký tự";
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) errors.email = EMAIL_ERROR;
+  const length = [...password].length;
+  if (length < 8 || length > 72 || new TextEncoder().encode(password).length > 72) errors.password = PASSWORD_ERROR;
   return errors;
 }
 
@@ -29,6 +34,8 @@ export function AuthForm({ title, submitLabel, submit, altText, altLabel, altTo,
   const [formError, setFormError] = useState("");
   const [sending, setSending] = useState(false);
   const form = useRef<HTMLFormElement>(null);
+  const emailInput = useRef<HTMLInputElement>(null);
+  const passwordInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
@@ -44,9 +51,16 @@ export function AuthForm({ title, submitLabel, submit, altText, altLabel, altTo,
     try {
       await submit({ email, password });
     } catch (err) {
+      setSending(false);
+      if (err instanceof ApiFailure && err.status === 400) {
+        // Never render server text: it is English.
+        setErrors(err.body?.message.startsWith("email") ? { email: EMAIL_ERROR } : { password: PASSWORD_ERROR });
+        return;
+      }
       setFormError(messageFor(err));
       setPassword("");
-      setSending(false);
+      // The submit button lost focus when it was disabled.
+      (err instanceof ApiFailure && err.status === 409 ? emailInput : passwordInput).current?.focus();
     }
   }
 
@@ -57,6 +71,7 @@ export function AuthForm({ title, submitLabel, submit, altText, altLabel, altTo,
         <label htmlFor="email">Email</label>
         <input
           id="email"
+          ref={emailInput}
           type="email"
           autoComplete="email"
           value={email}
@@ -68,6 +83,7 @@ export function AuthForm({ title, submitLabel, submit, altText, altLabel, altTo,
         <label htmlFor="password">Mật khẩu</label>
         <input
           id="password"
+          ref={passwordInput}
           type="password"
           autoComplete={newPassword ? "new-password" : "current-password"}
           value={password}

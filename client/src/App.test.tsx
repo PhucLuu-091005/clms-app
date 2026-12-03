@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 
@@ -44,10 +44,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function Probe() {
+  const l = useLocation();
+  return <output data-testid="loc">{l.pathname + l.search}</output>;
+}
+
 const open = (path: string) =>
   render(
     <MemoryRouter initialEntries={[path]}>
       <App />
+      <Probe />
     </MemoryRouter>,
   );
 
@@ -89,11 +95,13 @@ describe("login", () => {
     expect(await screen.findByText(PARENT.email)).toBeTruthy();
   });
 
-  it("returns to the wanted path after login", async () => {
-    open("/dashboard");
+  it("returns to the wanted path, query included, after login", async () => {
+    open("/dashboard?tab=1");
+    expect(await screen.findByRole("heading", { name: "Đăng nhập" })).toBeTruthy();
+    expect(screen.getByTestId("loc").textContent).toBe("/login");
     await logIn();
     expect(await screen.findByText(PARENT.email)).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: "Đăng nhập" })).toBeNull();
+    expect(screen.getByTestId("loc").textContent).toBe("/dashboard?tab=1");
   });
 
   it("shows a message and clears the password on a wrong password", async () => {
@@ -153,5 +161,89 @@ describe("register", () => {
     open("/register");
     await fill(PARENT.email);
     expect((await screen.findByRole("alert")).textContent).toBe("Email này đã được dùng");
+  });
+});
+
+describe("review round 1", () => {
+  it.each([
+    ["an email without a dot in the domain", "parent@clms", GOOD],
+    ["a password over 72 UTF-8 bytes", PARENT.email, "ệ".repeat(25)],
+  ])("sends no request for %s", async (_name, email, password) => {
+    open("/login");
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Email"), email);
+    await user.type(screen.getByLabelText("Mật khẩu"), password);
+    await user.click(screen.getByRole("button", { name: "Đăng nhập" }));
+    expect(document.querySelectorAll('[aria-invalid="true"]').length).toBe(1);
+    expect(calls("/api/auth/login")).toBe(0);
+  });
+
+  it("maps a 400 to a Vietnamese field error and hides the server text", async () => {
+    open("/login");
+    fetchMock.mockImplementationOnce(async () =>
+      json(400, { code: "VALIDATION", message: "email must be a valid email address" }),
+    );
+    await logIn();
+    const email = await screen.findByLabelText("Email");
+    await waitFor(() => expect(email.getAttribute("aria-invalid")).toBe("true"));
+    expect(document.body.textContent).not.toContain("must be");
+    expect(email.getAttribute("aria-describedby")).toBeTruthy();
+  });
+
+  it("shows the outage message and a retry button when me() fails with 503", async () => {
+    fetchMock.mockImplementationOnce(async () => json(503, { code: "DEGRADED", message: "x" }));
+    session = true;
+    open("/dashboard");
+    expect((await screen.findByRole("alert")).textContent).toContain("Hệ thống tạm gián đoạn, thử lại sau");
+    expect(screen.queryByRole("button", { name: "Đăng xuất" })).toBeNull();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Thử lại" }));
+    expect(await screen.findByText(PARENT.email)).toBeTruthy();
+  });
+
+  it("keeps the new session when a slow initial me() answers 401 after login", async () => {
+    let release!: () => void;
+    fetchMock.mockImplementationOnce(() => new Promise((r) => (release = () => r(json(401, {})))));
+    open("/login");
+    await logIn();
+    expect(await screen.findByText(PARENT.email)).toBeTruthy();
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText(PARENT.email)).toBeTruthy();
+  });
+
+  it("goes to the login page when a later call answers 401", async () => {
+    session = true;
+    open("/dashboard");
+    const user = userEvent.setup();
+    const button = await screen.findByRole("button", { name: "Đăng xuất" });
+    fetchMock.mockImplementationOnce(async () => json(401, { code: "UNAUTHORIZED", message: "x" }));
+    await user.click(button);
+    expect(await screen.findByRole("heading", { name: "Đăng nhập" })).toBeTruthy();
+  });
+
+  it("stays on the dashboard and shows an alert when logout fails with 503", async () => {
+    session = true;
+    open("/dashboard");
+    const user = userEvent.setup();
+    const button = await screen.findByRole("button", { name: "Đăng xuất" });
+    fetchMock.mockImplementationOnce(async () => json(503, { code: "DEGRADED", message: "x" }));
+    await user.click(button);
+    expect((await screen.findByRole("alert")).textContent).toBe("Hệ thống tạm gián đoạn, thử lại sau");
+    expect(screen.getByText(PARENT.email)).toBeTruthy();
+  });
+
+  it("focuses the password after a wrong password and the email after a 409", async () => {
+    open("/login");
+    await logIn("Wrong-pass-12");
+    await screen.findByRole("alert");
+    expect(document.activeElement).toBe(screen.getByLabelText("Mật khẩu"));
+    cleanup();
+    open("/register");
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Email"), PARENT.email);
+    await user.type(screen.getByLabelText("Mật khẩu"), GOOD);
+    await user.click(screen.getByRole("button", { name: "Đăng ký" }));
+    await screen.findByRole("alert");
+    expect(document.activeElement).toBe(screen.getByLabelText("Email"));
   });
 });
