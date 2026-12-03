@@ -1,0 +1,175 @@
+import { spawn } from "node:child_process";
+import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
+import jwt from "jsonwebtoken";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { startServer } from "./index.js";
+import { migrate, seed } from "./db/migrate.js";
+import { freshDatabase, testDatabaseUrl } from "./db/test-db.js";
+
+const SECRET = "test-secret-test-secret-test-secret-0123";
+const SEED = { email: "parent.a@clms.test", password: "Clms-demo-2026" };
+const SEED_ID = "00000000-0000-4000-8000-0000000000a1";
+
+describe.skipIf(!testDatabaseUrl)("auth API", () => {
+  let db: Awaited<ReturnType<typeof freshDatabase>>;
+  let pool: pg.Pool;
+  let server: import("node:http").Server;
+  let base: string;
+
+  beforeAll(async () => {
+    db = await freshDatabase();
+    await migrate(db.client);
+    await seed(db.client);
+    pool = new pg.Pool({ connectionString: db.url });
+    server = await startServer(pool, 0, SECRET);
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+  afterAll(async () => {
+    server.close();
+    await pool.end();
+    await db.drop();
+  });
+
+  function call(method: string, path: string, opts: { body?: unknown; raw?: string; cookie?: string } = {}) {
+    const headers: Record<string, string> = {};
+    if (opts.body !== undefined || opts.raw !== undefined) headers["content-type"] = "application/json";
+    if (opts.cookie) headers.cookie = opts.cookie;
+    return fetch(base + path, { method, headers, body: opts.raw ?? (opts.body === undefined ? undefined : JSON.stringify(opts.body)) });
+  }
+  const sessionOf = (res: Response) => res.headers.get("set-cookie")!.split(";")[0]!;
+  const tokenCookie = (payload: object, secret = SECRET) => `clms_session=${jwt.sign(payload, secret)}`;
+
+  describe("AC1: a call without a valid session answers 401", () => {
+    const protectedRoutes: Array<[string, string]> = [
+      ["GET", "/auth/me"],
+      ["POST", "/auth/logout"],
+      ["GET", "/children"],
+      ["POST", "/children"],
+      ["GET", "/route-added-by-a-later-story"],
+    ];
+
+    it.each(protectedRoutes)("%s %s without a cookie", async (method, path) => {
+      const res = await call(method, path);
+      expect(res.status).toBe(401);
+      expect(await res.json()).toEqual({ code: "UNAUTHORIZED", message: expect.any(String) });
+    });
+
+    it.each([
+      ["forged (other secret)", tokenCookie({ sub: SEED_ID }, "another-secret-another-secret-another-1")],
+      ["expired", tokenCookie({ sub: SEED_ID, exp: Math.floor(Date.now() / 1000) - 10 })],
+      ["unsigned (alg none)", `clms_session=${jwt.sign({ sub: SEED_ID }, "", { algorithm: "none" })}`],
+      ["garbage", "clms_session=not-a-jwt"],
+    ])("GET /auth/me with a %s token", async (_label, cookie) => {
+      const res = await call("GET", "/auth/me", { cookie });
+      expect(res.status).toBe(401);
+      expect(await res.json()).toMatchObject({ code: "UNAUTHORIZED" });
+    });
+
+    it("leaves /health open", async () => {
+      expect((await call("GET", "/health")).status).toBe(200);
+    });
+  });
+
+  describe("login, me, logout", () => {
+    it("logs in the seed parent and sets a hardened session cookie", async () => {
+      const res = await call("POST", "/auth/login", { body: SEED });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ id: SEED_ID, email: SEED.email });
+      const setCookie = res.headers.get("set-cookie")!;
+      expect(setCookie).toMatch(/^clms_session=[^;]+;/);
+      expect(setCookie).toContain("Max-Age=28800");
+      expect(setCookie).toContain("Path=/");
+      expect(setCookie).toContain("HttpOnly");
+      expect(setCookie).toContain("Secure");
+      expect(setCookie).toContain("SameSite=Strict");
+      const token = sessionOf(res).slice("clms_session=".length);
+      const claims = jwt.verify(token, SECRET, { algorithms: ["HS256"] }) as jwt.JwtPayload;
+      expect(claims.sub).toBe(SEED_ID);
+      expect(claims.exp! - claims.iat!).toBe(8 * 3600);
+    });
+
+    it("accepts the email in another case and with spaces", async () => {
+      const res = await call("POST", "/auth/login", { body: { ...SEED, email: "  Parent.A@CLMS.test " } });
+      expect(res.status).toBe(200);
+    });
+
+    it("answers the same 401 for an unknown email and a wrong password", async () => {
+      const wrong = await call("POST", "/auth/login", { body: { ...SEED, password: "Wrong-pass-1" } });
+      const unknown = await call("POST", "/auth/login", { body: { email: "nobody@clms.test", password: SEED.password } });
+      expect(wrong.status).toBe(401);
+      expect(unknown.status).toBe(401);
+      const body = await wrong.json();
+      expect(body).toMatchObject({ code: "UNAUTHORIZED" });
+      expect(await unknown.json()).toEqual(body);
+      expect(wrong.headers.get("set-cookie")).toBeNull();
+    });
+
+    it("me returns the parent without the password hash", async () => {
+      const cookie = sessionOf(await call("POST", "/auth/login", { body: SEED }));
+      const res = await call("GET", "/auth/me", { cookie });
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      expect(JSON.parse(text)).toEqual({ id: SEED_ID, email: SEED.email });
+      expect(text).not.toContain("$2");
+    });
+
+    it("me answers 401 for a valid token of a deleted parent", async () => {
+      const cookie = tokenCookie({ sub: "00000000-0000-4000-8000-00000000dead" });
+      expect((await call("GET", "/auth/me", { cookie })).status).toBe(401);
+    });
+
+    it("logout answers 204 and clears the cookie", async () => {
+      const cookie = sessionOf(await call("POST", "/auth/login", { body: SEED }));
+      const res = await call("POST", "/auth/logout", { cookie });
+      expect(res.status).toBe(204);
+      const setCookie = res.headers.get("set-cookie")!;
+      expect(setCookie).toMatch(/^clms_session=;/);
+      expect(setCookie).toContain("Max-Age=0");
+      expect(setCookie).toContain("HttpOnly");
+      expect(setCookie).toContain("SameSite=Strict");
+    });
+
+    it.each([
+      ["a bad email", { email: "not-an-email", password: "Clms-demo-2026" }],
+      ["a missing password", { email: SEED.email }],
+      ["a non-string password", { email: SEED.email, password: 12345678 }],
+      ["a 7-char password", { email: SEED.email, password: "1234567" }],
+    ])("login with %s answers 400 VALIDATION", async (_label, body) => {
+      const res = await call("POST", "/auth/login", { body });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ code: "VALIDATION", message: expect.any(String) });
+    });
+
+    it("login with malformed JSON answers 400 VALIDATION", async () => {
+      const res = await call("POST", "/auth/login", { raw: "{bad" });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: "VALIDATION" });
+    });
+  });
+});
+
+describe("startup", () => {
+  const indexTs = fileURLToPath(new URL("./index.ts", import.meta.url));
+  function start(jwtSecret: string | undefined) {
+    const env: NodeJS.ProcessEnv = { ...process.env, DATABASE_URL: "postgres://x:x@127.0.0.1:1/x", PORT: "0" };
+    if (jwtSecret === undefined) delete env.JWT_SECRET;
+    else env.JWT_SECRET = jwtSecret;
+    const child = spawn(process.execPath, [indexTs], { env, stdio: ["ignore", "pipe", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (d) => (stderr += d));
+    return new Promise<{ code: number | null; stderr: string }>((resolve) =>
+      child.once("exit", (code) => resolve({ code, stderr })),
+    );
+  }
+
+  it.each([
+    ["missing", undefined],
+    ["shorter than 32 chars", "x".repeat(31)],
+  ])("refuses to start when JWT_SECRET is %s", async (_label, secret) => {
+    const { code, stderr } = await start(secret);
+    expect(code).not.toBe(0);
+    expect(stderr).toContain("JWT_SECRET");
+  });
+});
