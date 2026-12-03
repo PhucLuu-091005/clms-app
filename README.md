@@ -34,6 +34,10 @@ Checkers and the watchdog stay independent of each other, `server`, `worker` and
 
 `npm test` runs the database tests only when `TEST_DATABASE_URL` points to a PostgreSQL 16 server, for example `postgres://postgres:pg@localhost:55432/postgres` after `docker run -d --rm -e POSTGRES_PASSWORD=pg -p 55432:5432 postgres:16`. Each test file creates and drops its own database.
 
+## API contract
+
+`docs/openapi.yaml` is the web API. `docs/checker-openapi.yaml` is the checker interface. `shared/src` holds the matching TypeScript types and the Socket.IO events. `npm test` validates both files and checks the type names.
+
 ## Run with Docker
 
 ```
