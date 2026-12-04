@@ -175,15 +175,21 @@ describe.skipIf(!testDatabaseUrl)("writeDecision", () => {
       expect(await lost()).toEqual([expect.objectContaining({ closed: true }), expect.objectContaining({ closed: false })]);
     });
 
-    it("a FIX_CONFLICT decision has no stored fix, so it opens the alert and never closes it", async () => {
+    it("a FIX_CONFLICT decision stores no fix, so it does not close the episode", async () => {
       await startedAgo(300);
-      const f = fix();
-      await write({ fix: f, result: "INSIDE", votes: votes("INSIDE"), reason: null });
-      const conflict = { fix: { ...f, lat: f.lat + 0.01 }, result: "OUTSIDE" as const, votes: votes("OUTSIDE"), reason: null };
-      await write(conflict);
+      await write({ reason: "GPS_TIMEOUT" });
+      const f = { ...fix(), recorded_at: new Date(Date.now() - 120_000).toISOString() };
+      await pool.query("INSERT INTO location_fixes (child_id, lat, lon, recorded_at) VALUES ($1, $2, $3, $4)", [CHILD, f.lat, f.lon, f.recorded_at]);
+      await write({ fix: { ...f, lat: f.lat + 0.01 }, result: "OUTSIDE", votes: votes("OUTSIDE"), reason: null });
+      expect((await pool.query("SELECT reason, fix_id FROM decisions ORDER BY id DESC LIMIT 1")).rows[0]).toEqual({ reason: "FIX_CONFLICT", fix_id: null });
       expect(await lost()).toEqual([expect.objectContaining({ closed: false })]);
-      await write(conflict);
-      expect(await lost()).toEqual([expect.objectContaining({ closed: false })]);
+    });
+
+    it("a stored fix with an UNKNOWN NO_MAJORITY result closes the episode", async () => {
+      await startedAgo(300);
+      await write({ reason: "GPS_TIMEOUT" });
+      await write({ fix: fix(), result: "UNKNOWN", reason: "NO_MAJORITY" });
+      expect(await lost()).toEqual([expect.objectContaining({ closed: true })]);
     });
 
     it("AC6: a stopped session gets no alert", async () => {

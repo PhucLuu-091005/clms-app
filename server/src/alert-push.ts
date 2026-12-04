@@ -3,7 +3,7 @@ import type { Alert } from "../../shared/src/api.ts";
 import { childRoom } from "../../shared/src/events.ts";
 import type { Realtime } from "./realtime.ts";
 
-const COLUMNS = "id, child_id, type, status, created_at, delivered_at, acked_at";
+export const COLUMNS = "id, child_id, type, status, created_at, delivered_at, acked_at";
 
 // D4-7: the notifier's pg_notify reaches every server, and each one pushes to its own sockets.
 // A NOTIFY lost while the listener is down is harmless: the notifier resends until DELIVERED.
