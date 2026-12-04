@@ -126,6 +126,18 @@ describe.skipIf(!testDatabaseUrl)("createMonitor", () => {
     expect((await decisions()).map((d) => d.reason)).toEqual([null, "FIX_STALE"]);
   });
 
+  it("CM-38 AC4/AC5: a stale fix for over 60 s opens one SIGNAL_LOST, a valid fix closes it", async () => {
+    await pool.query("UPDATE monitoring_sessions SET started_at = now() - interval '5 minutes'");
+    fetchFix.mockResolvedValue(okFix(61_000));
+    const m = monitor();
+    await m.tick();
+    await m.tick();
+    expect(await alerts()).toEqual([{ type: "SIGNAL_LOST", closed: false }]);
+    fetchFix.mockResolvedValue(okFix());
+    await m.tick();
+    expect(await alerts()).toEqual([{ type: "SIGNAL_LOST", closed: true }]);
+  });
+
   it("AC3: a renewal keeps the token; a child another worker holds is skipped", async () => {
     const m = monitor("w1");
     await m.tick();
