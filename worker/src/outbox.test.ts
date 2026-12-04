@@ -124,6 +124,84 @@ describe.skipIf(!testDatabaseUrl)("writeDecision", () => {
     expect(await count(pool, "alerts WHERE closed_at IS NULL")).toBe(0);
   });
 
+  describe("CM-38: Signal Lost", () => {
+    const lost = async () =>
+      (await pool.query("SELECT closed_at IS NOT NULL AS closed, decision_id FROM alerts WHERE type = 'SIGNAL_LOST' ORDER BY created_at")).rows;
+    const ago = (s: number) => `now() - interval '${s} seconds'`;
+    const startedAgo = (s: number) => pool.query(`UPDATE monitoring_sessions SET started_at = ${ago(s)}`);
+    const lastFixAgo = (s: number) =>
+      pool.query(`INSERT INTO location_fixes (child_id, lat, lon, recorded_at) VALUES ($1, 10, 106, ${ago(s)})`, [CHILD]);
+
+    it("AC4: opens one alert when the last fix is older than 60 s", async () => {
+      await startedAgo(300);
+      await lastFixAgo(61);
+      const id = await write({ reason: "FIX_STALE" });
+      await write({ reason: "FIX_STALE" });
+      expect(await lost()).toEqual([{ closed: false, decision_id: id }]);
+      expect((await pool.query("SELECT reason FROM decisions ORDER BY id")).rows[0]).toEqual({ reason: "FIX_STALE" });
+    });
+
+    it("AC4: opens one alert when no fix ever came and the session is older than 60 s", async () => {
+      await startedAgo(61);
+      await write({ reason: "GPS_TIMEOUT" });
+      expect(await lost()).toHaveLength(1);
+    });
+
+    it("does not open before 60 s, by the last fix or by the session start", async () => {
+      await startedAgo(300);
+      await lastFixAgo(59);
+      await write({ reason: "FIX_STALE" });
+      expect(await lost()).toEqual([]);
+      await pool.query("TRUNCATE location_fixes CASCADE");
+      await startedAgo(59);
+      await write({ reason: "GPS_TIMEOUT" });
+      expect(await lost()).toEqual([]);
+    });
+
+    it("a recent fix of an old session gives no alert even without a fix in this decision", async () => {
+      await startedAgo(300);
+      await lastFixAgo(5);
+      await write({ reason: "GPS_TIMEOUT" });
+      expect(await lost()).toEqual([]);
+    });
+
+    it("AC5: a decision with a stored fix closes the episode, and a later loss opens a new one", async () => {
+      await startedAgo(300);
+      await write({ reason: "GPS_TIMEOUT" });
+      await outside();
+      expect(await lost()).toEqual([expect.objectContaining({ closed: true })]);
+      await pool.query("UPDATE location_fixes SET recorded_at = recorded_at - interval '1 day'");
+      await write({ reason: "FIX_STALE" });
+      expect(await lost()).toEqual([expect.objectContaining({ closed: true }), expect.objectContaining({ closed: false })]);
+    });
+
+    it("a FIX_CONFLICT decision stores no fix, so it does not close the episode", async () => {
+      await startedAgo(300);
+      await write({ reason: "GPS_TIMEOUT" });
+      const f = { ...fix(), recorded_at: new Date(Date.now() - 120_000).toISOString() };
+      await pool.query("INSERT INTO location_fixes (child_id, lat, lon, recorded_at) VALUES ($1, $2, $3, $4)", [CHILD, f.lat, f.lon, f.recorded_at]);
+      await write({ fix: { ...f, lat: f.lat + 0.01 }, result: "OUTSIDE", votes: votes("OUTSIDE"), reason: null });
+      expect((await pool.query("SELECT reason, fix_id FROM decisions ORDER BY id DESC LIMIT 1")).rows[0]).toEqual({ reason: "FIX_CONFLICT", fix_id: null });
+      expect(await lost()).toEqual([expect.objectContaining({ closed: false })]);
+    });
+
+    it("a stored fix with an UNKNOWN NO_MAJORITY result closes the episode", async () => {
+      await startedAgo(300);
+      await write({ reason: "GPS_TIMEOUT" });
+      await write({ fix: fix(), result: "UNKNOWN", reason: "NO_MAJORITY" });
+      expect(await lost()).toEqual([expect.objectContaining({ closed: true })]);
+    });
+
+    it("AC6: a stopped session gets no alert", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      await startedAgo(300);
+      await pool.query("UPDATE monitoring_sessions SET stopped_at = now()");
+      expect(await write({ reason: "FIX_STALE" })).toBeNull();
+      warn.mockRestore();
+      expect(await lost()).toEqual([]);
+    });
+  });
+
   it("does not deadlock with a parent's area save that starts while the decision holds its locks", async () => {
     const client = await pool.connect();
     const query = client.query.bind(client);

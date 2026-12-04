@@ -101,6 +101,18 @@ export async function writeDecision(client: pg.ClientBase, w: DecisionWrite): Pr
         [w.childId, w.sessionId, decisionId, episode.open],
       );
     }
+    // SAF-2: only a stored fix restarts the 60 s clock; a new session counts from started_at, so it gets 60 s of grace.
+    if (fixId) {
+      await client.query("UPDATE alerts SET closed_at = now() WHERE session_id = $1 AND type = 'SIGNAL_LOST' AND closed_at IS NULL", [w.sessionId]);
+    } else {
+      await client.query(
+        `INSERT INTO alerts (child_id, session_id, decision_id, type)
+         SELECT $1, $2, $3, 'SIGNAL_LOST' FROM monitoring_sessions s WHERE s.id = $2
+           AND greatest((SELECT max(recorded_at) FROM location_fixes WHERE child_id = $1), s.started_at) < now() - interval '60 seconds'
+         ${OPEN_EPISODE}`,
+        [w.childId, w.sessionId, decisionId],
+      );
+    }
     await insertFaults(client, w.events, decisionId);
     await client.query("COMMIT");
     return decisionId;
