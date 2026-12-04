@@ -1,10 +1,9 @@
 import type express from "express";
 import type pg from "pg";
 import type { Alert } from "../../shared/src/api.ts";
+import { COLUMNS } from "./alert-push.ts";
 import { fail } from "./auth.ts";
 import type { Realtime } from "./realtime.ts";
-
-const ALERT_COLUMNS = "id, child_id, type, status, created_at, delivered_at, acked_at";
 
 // Stops the session first, the lock order of writeDecision (session, lease, area), so a decision in flight
 // either commits before the cancel or is refused: no PENDING alert is left in a stopped session.
@@ -18,7 +17,7 @@ async function stopMonitoring(pool: pg.Pool, childId: string): Promise<Alert[]> 
     const { rows } = stopped.rows[0]
       ? await client.query<Alert>(
           `UPDATE alerts SET status = 'CANCELLED', closed_at = coalesce(closed_at, now())
-           WHERE session_id = $1 AND status = 'PENDING' RETURNING ${ALERT_COLUMNS}`,
+           WHERE session_id = $1 AND status = 'PENDING' RETURNING ${COLUMNS}`,
           [stopped.rows[0].id],
         )
       : { rows: [] };
@@ -50,6 +49,7 @@ export function addMonitoringRoutes(router: express.Router, pool: pg.Pool, realt
     } else {
       for (const alert of await stopMonitoring(pool, childId)) realtime.emitToChild(childId, "alert:updated", alert);
     }
+    realtime.emitToChild(childId, "monitoring:changed", { child_id: childId, enabled });
     res.json({ enabled });
   });
 }

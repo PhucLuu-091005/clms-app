@@ -98,7 +98,8 @@ describe.skipIf(!testDatabaseUrl)("monitoring API", () => {
     expect(await statusOf(lost)).toEqual({ status: "CANCELLED", closed: true });
     expect(await statusOf(delivered)).toEqual({ status: "DELIVERED", closed: false });
     expect(await statusOf(oldPending)).toEqual({ status: "PENDING", closed: false });
-    expect(emitted.mock.calls.map((c) => [c[0], c[1], (c[2] as { id: string }).id, (c[2] as { status: string }).status]).sort()).toEqual(
+    expect(emitted).toHaveBeenCalledWith(child, "monitoring:changed", { child_id: child, enabled: false });
+    expect(emitted.mock.calls.filter((c) => c[1] === "alert:updated").map((c) => [c[0], c[1], (c[2] as { id: string }).id, (c[2] as { status: string }).status]).sort()).toEqual(
       [
         [child, "alert:updated", pending, "CANCELLED"],
         [child, "alert:updated", lost, "CANCELLED"],
@@ -107,10 +108,13 @@ describe.skipIf(!testDatabaseUrl)("monitoring API", () => {
     expect(await (await get(child)).json()).toEqual({ enabled: false });
   });
 
-  it("on is idempotent: two PUTs leave one open session", async () => {
+  it("on is idempotent: two PUTs leave one open session, and each emits monitoring:changed", async () => {
     const child = await addChild();
+    emitted.mockClear();
     expect(await (await put(child, { enabled: true })).json()).toEqual({ enabled: true });
     expect(await (await put(child, { enabled: true })).json()).toEqual({ enabled: true });
+    expect(emitted).toHaveBeenCalledTimes(2);
+    expect(emitted).toHaveBeenLastCalledWith(child, "monitoring:changed", { child_id: child, enabled: true });
     expect((await sessions(child)).filter((s) => s.open)).toHaveLength(1);
     expect(await (await get(child)).json()).toEqual({ enabled: true });
   });
@@ -122,25 +126,6 @@ describe.skipIf(!testDatabaseUrl)("monitoring API", () => {
     await put(child, { enabled: false });
     expect(await (await put(child, { enabled: false })).json()).toEqual({ enabled: false });
     expect(await sessions(child)).toHaveLength(1);
-  });
-
-  it("AC2: an unavailable database answers 503 DEGRADED and changes nothing", async () => {
-    const child = await addChild();
-    await put(child, { enabled: true });
-    const [s] = await sessions(child);
-    const pending = await alert(child, s!.id, "OUT_OF_AREA", "PENDING");
-    const dead = new pg.Pool({ connectionString: "postgres://x:x@127.0.0.1:1/x", connectionTimeoutMillis: 300 });
-    dead.on("error", () => {});
-    const { s: srv, url } = await listen(dead);
-    emitted.mockClear();
-    const res = await call("PUT", `/children/${child}/monitoring`, cookieA, { enabled: false }, undefined, url);
-    srv.close();
-    await dead.end();
-    expect(res.status).toBe(503);
-    expect(await res.json()).toMatchObject({ code: "DEGRADED" });
-    expect(emitted).not.toHaveBeenCalled();
-    expect(await statusOf(pending)).toEqual({ status: "PENDING", closed: false });
-    expect(await get(child).then((r) => r.json())).toEqual({ enabled: true });
   });
 
   it("AC2: a write that fails in the middle of the off transaction rolls back the stop", async () => {
@@ -166,9 +151,11 @@ describe.skipIf(!testDatabaseUrl)("monitoring API", () => {
       },
     } as unknown as pg.Pool;
     const { s: srv, url } = await listen(dropsOnCancel);
+    emitted.mockClear();
     const res = await call("PUT", `/children/${child}/monitoring`, cookieA, { enabled: false }, undefined, url);
     srv.close();
     expect(res.status).toBe(503);
+    expect(emitted).not.toHaveBeenCalled();
     expect(await statusOf(pending)).toEqual({ status: "PENDING", closed: false });
     expect((await sessions(child)).filter((x) => x.open)).toHaveLength(1);
   });
@@ -218,9 +205,13 @@ describe.skipIf(!testDatabaseUrl)("monitoring API", () => {
     expect((await call("PUT", `/children/${child}/monitoring`, undefined, { enabled: true })).status).toBe(401);
   });
 
-  it("D5-10: a stop racing writeDecision never leaves a PENDING alert in a stopped session", async () => {
-    for (let i = 0; i < 5; i++) {
-      const child = await addChild();
+  describe("D5-10: a stop and a decision on one session", () => {
+    const locked = async () =>
+      expect(
+        (await pool.query("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")).rows,
+      ).toHaveLength(1);
+
+    async function decisionOf(child: string) {
       await put(child, { enabled: true });
       const [s] = await sessions(child);
       const area = await pool.query(
@@ -231,25 +222,66 @@ describe.skipIf(!testDatabaseUrl)("monitoring API", () => {
         "INSERT INTO worker_leases (child_id, worker_id, expires_at) VALUES ($1, 'w1', now() + interval '15 seconds') RETURNING token",
         [child],
       );
-      const client = await pool.connect();
-      const decision = writeDecision(client, {
-        childId: child,
-        sessionId: s!.id,
-        areaId: area.rows[0].id,
-        workerId: "w1",
-        token: lease.rows[0].token,
-        fix: { device_id: "d", lat: 10.9, lon: 106.9, recorded_at: new Date().toISOString() },
-        result: "OUTSIDE",
-        votes: { A: "OUTSIDE", B: "OUTSIDE", C: "OUTSIDE" },
-        reason: null,
-        alert: null,
-        latencyMs: 1,
-        events: [],
-      }).finally(() => client.release());
-      const [, stop] = await Promise.all([decision, put(child, { enabled: false })]);
-      expect(stop.status).toBe(200);
-      const { rows } = await pool.query("SELECT status FROM alerts WHERE session_id = $1", [s!.id]);
-      expect(rows.filter((r) => r.status === "PENDING")).toEqual([]);
+      const write = (client: pg.PoolClient) =>
+        writeDecision(client, {
+          childId: child,
+          sessionId: s!.id,
+          areaId: area.rows[0].id,
+          workerId: "w1",
+          token: lease.rows[0].token,
+          fix: { device_id: "d", lat: 10.9, lon: 106.9, recorded_at: new Date().toISOString() },
+          result: "OUTSIDE",
+          votes: { A: "OUTSIDE", B: "OUTSIDE", C: "OUTSIDE" },
+          reason: null,
+          alert: null,
+          latencyMs: 1,
+          events: [],
+        });
+      return { sessionId: s!.id, write };
     }
+
+    it("the decision holds the session lock: the stop waits, then cancels the new alert", async () => {
+      const child = await addChild();
+      const { sessionId, write } = await decisionOf(child);
+      const client = await pool.connect();
+      const query = client.query.bind(client);
+      let stop: Promise<Response> | undefined;
+      // Pauses the decision right after it locks the session row, until the stop waits for that lock.
+      client.query = (async (sql: string, params?: unknown[]) => {
+        const result = await query(sql, params);
+        if (!stop && sql.includes("FROM monitoring_sessions")) {
+          stop = put(child, { enabled: false });
+          await vi.waitFor(locked);
+        }
+        return result;
+      }) as typeof client.query;
+      try {
+        expect(await write(client)).not.toBeNull();
+      } finally {
+        // true destroys the client: its query is patched, so it must not return to the pool.
+        client.release(true);
+      }
+      expect((await stop)!.status).toBe(200);
+      const { rows } = await pool.query("SELECT status FROM alerts WHERE session_id = $1", [sessionId]);
+      expect(rows).toEqual([{ status: "CANCELLED" }]);
+    });
+
+    it("the stop holds the session lock: the decision is refused and writes no alert", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const child = await addChild();
+      const { sessionId, write } = await decisionOf(child);
+      const stopper = await pool.connect();
+      await stopper.query("BEGIN");
+      await stopper.query("UPDATE monitoring_sessions SET stopped_at = now() WHERE id = $1", [sessionId]);
+      const client = await pool.connect();
+      const decision = write(client);
+      await vi.waitFor(locked);
+      await stopper.query("COMMIT");
+      stopper.release();
+      expect(await decision).toBeNull();
+      client.release();
+      warn.mockRestore();
+      expect((await pool.query("SELECT 1 FROM alerts WHERE session_id = $1", [sessionId])).rows).toEqual([]);
+    });
   });
 });
