@@ -231,6 +231,36 @@ describe.skipIf(!testDatabaseUrl)("area API", () => {
     expect(await rows(child)).toEqual([]);
   });
 
+  // B8 D8-4: with both replicas down a COMMIT waits for ever; the answer must still come within 3 s.
+  it("a COMMIT that does not answer gives 503 DEGRADED within 3 s and does not say nothing changed", async () => {
+    const child = await addChild();
+    const hangingCommit = {
+      query: pool.query.bind(pool),
+      connect: async () => {
+        const c = new pg.Client({ connectionString: db.url, query_timeout: 2000 });
+        await c.connect();
+        const run = c.query.bind(c) as (...a: unknown[]) => Promise<unknown>;
+        c.query = ((text: unknown, ...rest: unknown[]) => run(text === "COMMIT" ? "SELECT pg_sleep(10)" : text, ...rest)) as typeof c.query;
+        (c as unknown as { release: (destroy?: boolean) => void }).release = () => void c.end();
+        return c;
+      },
+    } as unknown as pg.Pool;
+    const s = await new Promise<import("node:http").Server>((resolve) => {
+      const srv = createApp(hangingCommit, SECRET, undefined, { limits: NO_LIMITS }).listen(0, "127.0.0.1", () => resolve(srv));
+    });
+    const started = performance.now();
+    const res = await fetch(`http://127.0.0.1:${(s.address() as AddressInfo).port}/children/${child}/area`, {
+      method: "PUT",
+      headers: { cookie: cookieA, "content-type": "application/json" },
+      body: JSON.stringify(circle(200)),
+    });
+    const elapsed = performance.now() - started;
+    s.close();
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ code: "DEGRADED", message: "The database did not confirm the change. Reload to see the current state." });
+    expect(elapsed).toBeLessThan(3000);
+  });
+
   it("rolls back the whole save when the database drops in the middle", async () => {
     const child = await addChild();
     await put(child, circle(100));
