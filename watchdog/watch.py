@@ -81,7 +81,6 @@ class Watchdog:
             except Exception as err:
                 self.log(f"{rule.__name__} failed: {err}")
 
-    # Rules b and c.
     def check_sessions(self):
         seen = set()
         for session_id, child_id, external_id, decision_age, fix_age in self.query(SESSIONS_SQL):
@@ -122,7 +121,7 @@ class Watchdog:
                 self.log(f"fault post to {base} failed: {err}")
         return False
 
-    # Rule d. An alert stays PENDING while no tab is open, so one restart per alert, never a loop.
+    # An alert stays PENDING while no tab is open, so one restart per alert, never a loop.
     def check_pending(self):
         ids = {row[0] for row in self.query(PENDING_SQL)}
         for alert_id in sorted(ids - self.pending_seen):
@@ -130,7 +129,6 @@ class Watchdog:
             self.restart(NOTIFIER_SERVICES, f"alert {alert_id} not delivered")
         self.pending_seen = ids
 
-    # Rule a.
     def check_health(self):
         results = list(self.pool.map(self.healthy, self.health.values()))
         t = self.now()
