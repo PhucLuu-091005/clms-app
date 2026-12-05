@@ -12,7 +12,6 @@ import { freshDatabase, NO_LIMITS, testDatabaseUrl } from "./db/test-db.js";
 const SECRET = "test-secret-test-secret-test-secret-0123";
 const CHILD_A = "00000000-0000-4000-8000-0000000000a2";
 
-// D8-7: a connect to a dead primary must fail fast, and a silently dropped idle LISTEN connection must be noticed.
 describe("alert push listener", () => {
   it("connects with a 2 s timeout and TCP keepalive after 10 s idle", async () => {
     const Real = pg.Client;

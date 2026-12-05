@@ -35,7 +35,6 @@ describe.skipIf(!testDatabaseUrl)("migrate", () => {
     expect(rows).toEqual([{ version: "001_init.sql" }, { version: "002_rate_limits.sql" }, { version: "003_rate_limits_unlogged.sql" }]);
   });
 
-  // D8-6: an unlogged write makes no WAL, so the rate limiter never waits for a replica; its counters may reset on a failover.
   it("gives every table a primary key and keeps all tables but rate_limits logged for replication", async () => {
     const { rows } = await client.query(`
       SELECT c.relname, c.relpersistence,

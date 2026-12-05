@@ -39,7 +39,6 @@ describe("GET /health", () => {
   });
 });
 
-// D8-5: the worker frees a commit that waits for a lost replica by this name, after the API already answered 503.
 describe.skipIf(!testDatabaseUrl)("createPool", () => {
   it("names its connections clms-api", async () => {
     const pool = createPool(testDatabaseUrl!);
