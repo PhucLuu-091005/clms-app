@@ -59,9 +59,14 @@ export function createApp(
   app.use((_req, res) => fail(res, 404, "NOT_FOUND", "No such route"));
   // Express treats a handler as an error handler only when it declares 4 parameters.
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  app.use(((err, _req, res, _next) => {
+  app.use(((err, req, res, _next) => {
     if (err.type && err.status < 500) return fail(res, 400, "VALIDATION", err.message);
-    if (dbUnavailable(err)) return fail(res, 503, "DEGRADED", "The database is unavailable. Nothing changed.");
+    if (dbUnavailable(err)) {
+      if (req.method !== "GET" && unconfirmed(err)) {
+        return fail(res, 503, "DEGRADED", "The database did not confirm the change. Reload to see the current state.");
+      }
+      return fail(res, 503, "DEGRADED", "The database is unavailable. Nothing changed.");
+    }
     console.error(err);
     fail(res, 500, "INTERNAL", "Internal error");
   }) as express.ErrorRequestHandler);
@@ -75,6 +80,12 @@ function dbUnavailable(err: { code?: unknown; message?: unknown }): boolean {
     /^(ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|08|57P0|25006)/.test(String(err.code ?? "")) ||
     /timeout|Connection terminated/i.test(String(err.message ?? ""))
   );
+}
+
+// D8-4: the database got the statement but did not answer, so a COMMIT may have landed on the primary
+// (a sync wait with no replica, or a failover in the middle of it). The other errors come before any change.
+function unconfirmed(err: { code?: unknown; message?: unknown }): boolean {
+  return /^57P0[12]$/.test(String(err.code ?? "")) || /Query read timeout|Connection terminated unexpectedly/.test(String(err.message ?? ""));
 }
 
 // query_timeout covers a hung DB; connectionTimeoutMillis alone covers only connect and pool wait.
