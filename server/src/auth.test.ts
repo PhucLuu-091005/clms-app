@@ -7,7 +7,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "./index.js";
 import { migrate, seed } from "./db/migrate.js";
-import { freshDatabase, testDatabaseUrl } from "./db/test-db.js";
+import { freshDatabase, NO_LIMITS, testDatabaseUrl } from "./db/test-db.js";
 
 const SECRET = "test-secret-test-secret-test-secret-0123";
 const SEED = { email: "parent.a@clms.test", password: "Clms-demo-2026" };
@@ -16,7 +16,7 @@ const SEED_ID = "00000000-0000-4000-8000-0000000000a1";
 // Bound to 127.0.0.1, not "::": on macOS another process can hold 127.0.0.1 on the same port and answer instead.
 function listen(pool: pg.Pool): Promise<import("node:http").Server> {
   return new Promise((resolve) => {
-    const server = createApp(pool, SECRET).listen(0, "127.0.0.1", () => resolve(server));
+    const server = createApp(pool, SECRET, undefined, { limits: NO_LIMITS }).listen(0, "127.0.0.1", () => resolve(server));
   });
 }
 

@@ -19,6 +19,8 @@ const ACTIONS = ["play", "pause", "restart"];
 const MAX_DELAY_MS = 10_000;
 const MAX_CONTROL_BYTES = 4096;
 const ID = /^[a-z0-9._-]{1,64}$/i;
+// D7-10: a DNS-rebinding page reaches this server under its own host name, so only local and compose names pass.
+const HOST = /^((127\.0\.0\.1|localhost)(:\d+)?|gps-cloud:3200)$/i;
 const PAGE = readFileSync(new URL("./control.html", import.meta.url), "utf8");
 
 // gps-cloud stands for an outside system, so it reads its own files and never the CLMS database (D1-1).
@@ -83,6 +85,7 @@ export function createCloud(devices: Device[], now: () => number = Date.now): ht
     const path = (req.url ?? "").split("?")[0]!;
 
     if (req.method === "GET" && path === "/health") return send(200, { status: "ok" });
+    if (!HOST.test(req.headers.host ?? "")) return send(403, { error: "FORBIDDEN_HOST" });
     if (req.method === "GET" && path === "/control") {
       return res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(PAGE);
     }

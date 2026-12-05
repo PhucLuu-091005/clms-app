@@ -19,7 +19,7 @@ export function startAlertPush(connectionString: string, pool: pg.Pool, realtime
       `UPDATE alerts SET status = 'DELIVERED', delivered_at = now() WHERE id = $1 AND status = 'PENDING' RETURNING ${COLUMNS}`,
       [id],
     );
-    if (rows[0]) realtime.emitToChild(rows[0].child_id, "alert:updated", rows[0]);
+    if (rows[0]) await realtime.emitToChild(rows[0].child_id, "alert:updated", rows[0]);
   }
 
   async function push(id: string): Promise<void> {
@@ -34,7 +34,12 @@ export function startAlertPush(connectionString: string, pool: pg.Pool, realtime
 
   // D6-1: the worker notifies after each committed decision; the client reloads on every reconnect, so a lost NOTIFY heals.
   async function status(childId: string): Promise<void> {
-    realtime.emitToChild(childId, "child:status", { ...(await loadStatus(pool, childId)), child_id: childId });
+    realtime.emitLocal(childId, "child:status", { ...(await loadStatus(pool, childId)), child_id: childId });
+  }
+
+  async function relay(payload: string): Promise<void> {
+    const { childId, event, args } = JSON.parse(payload);
+    realtime.emitLocal(childId, event, ...(args as [never]));
   }
 
   function listen(): void {
@@ -50,9 +55,10 @@ export function startAlertPush(connectionString: string, pool: pg.Pool, realtime
     };
     c.on("error", reconnect);
     c.on("end", () => reconnect());
-    c.on("notification", (n) => void (n.channel === "child_status" ? status : push)(n.payload ?? "").catch(log));
+    const handlers: Record<string, (payload: string) => Promise<void>> = { alert_push: push, child_status: status, realtime: relay };
+    c.on("notification", (n) => void handlers[n.channel]!(n.payload ?? "").catch(log));
     c.connect()
-      .then(() => c.query("LISTEN alert_push; LISTEN child_status"))
+      .then(() => c.query("LISTEN alert_push; LISTEN child_status; LISTEN realtime"))
       .catch(reconnect);
   }
 

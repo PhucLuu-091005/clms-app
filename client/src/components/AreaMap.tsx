@@ -35,9 +35,12 @@ export function AreaMap({ label, area, draft, radius, fix, stale, onPick }: Prop
 
   useEffect(() => {
     const m = L.map(box.current!).setView(START, 15);
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    // D7-3: CARTO, because some ISP resolvers block tile.openstreetmap.org. The CSP in nginx allows this host.
+    L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
       maxZoom: 19,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+      subdomains: "abcd",
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
     }).addTo(m);
     layers.current = L.layerGroup().addTo(m);
     // wrap(): a click on a world copy east of 180 must still send a longitude the server accepts.
