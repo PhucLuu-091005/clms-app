@@ -5,7 +5,10 @@
 set -eu
 cd "$(dirname "$0")/.."
 LIMIT=300
-sql() { docker compose run --rm -T pgtools psql -X -q -v ON_ERROR_STOP=1 -tA -d clms -c "$1" 2>/dev/null; }
+# A fresh stack has no pgtools image yet: a run would build it and print the build on stdout, into the captured
+# output. So build first, all output to stderr; --no-deps keeps a run from building or starting other services.
+docker compose build -q pgtools >&2
+sql() { docker compose run --rm -T --no-deps pgtools psql -X -q -v ON_ERROR_STOP=1 -tA -d clms -c "$1" 2>/dev/null; }
 
 open=$(sql "SELECT count(*) FROM monitoring_sessions WHERE stopped_at IS NULL") || {
   echo "stack not reachable: start it with docker compose up -d --wait" >&2

@@ -78,7 +78,7 @@ Show the cluster state: `docker compose exec db-1 patronictl -c /etc/clms-db/pat
 
 ## Backup and restore
 
-The scripts use `docker compose`. For another stack, set `COMPOSE_PROJECT_NAME` and `COMPOSE_ENV_FILES` first.
+The scripts use `docker compose` and need `db` running. For another stack, set `COMPOSE_PROJECT_NAME` and `COMPOSE_ENV_FILES` first.
 
 | Command | Effect |
 | --- | --- |
