@@ -18,7 +18,7 @@ describe.skipIf(!testDatabaseUrl)("db CLI", () => {
   afterAll(() => db.drop());
 
   it("migrates, then seeds, through plain node", async () => {
-    expect((await run("migrate", db.url)).stdout).toBe("applied: 001_init.sql\n");
+    expect((await run("migrate", db.url)).stdout).toBe("applied: 001_init.sql, 002_rate_limits.sql\n");
     expect((await run("migrate", db.url)).stdout).toBe("applied: none\n");
     await run("seed", db.url);
     const { rows } = await db.client.query("SELECT count(*)::int AS n FROM parents");

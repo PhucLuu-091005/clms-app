@@ -297,7 +297,9 @@ components:
       description: The request conflicts with the current state (email or device taken, alert cancelled)
       content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
     TooManyRequests:
-      description: Rate limit exceeded
+      description: Rate limit exceeded (per minute, CM-54) - 120 requests per IP, 60 per account, 5 logins per IP
+      headers:
+        Retry-After: { description: Seconds until the current one-minute window ends, schema: { type: integer, minimum: 1 } }
       content: { application/json: { schema: { $ref: "#/components/schemas/ApiError" } } }
     Degraded:
       description: The database is unreachable or cannot write by majority, so nothing changed (DEGRADED)

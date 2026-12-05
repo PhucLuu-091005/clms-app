@@ -1,7 +1,7 @@
 import type { Alert, Child, ChildStatus, ClientToServerEvents, ServerToClientEvents } from "@clms/shared";
 import { useEffect, useState } from "react";
 import { io, type Socket } from "socket.io-client";
-import { ApiFailure, OUTAGE, api } from "../api";
+import { ApiFailure, OUTAGE, api, entryOrigin, leaveEntry } from "../api";
 import { useAuth } from "../auth";
 import { AlertBanner } from "../components/AlertBanner";
 import { ChildPanel } from "../components/ChildPanel";
@@ -73,32 +73,41 @@ export function Dashboard() {
   }, []);
 
   useEffect(() => {
-    const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io();
-    socket.on("alert:new", (alert, delivered) => {
-      merge([alert]);
-      delivered();
-    });
-    socket.on("alert:updated", (alert) => merge([alert]));
-    socket.on("child:status", ({ child_id, ...status }) => {
-      keepStatus(child_id, status, Date.now());
-      keepMonitoring(child_id, status.monitoring_enabled);
-    });
-    socket.on("monitoring:changed", ({ child_id, enabled }) => {
-      keepMonitoring(child_id, enabled);
-      sync(child_id).catch(() => setSyncFailed(true));
-    });
+    let socket: Socket<ServerToClientEvents, ClientToServerEvents>;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    socket.on("connect", () => {
-      setSocketDown(false);
-      setConnects((n) => n + 1);
-    });
-    // socket.io-client does not retry a handshake the server refused, so a short DB outage would end the push for good.
-    socket.on("connect_error", (err) => {
-      if (err.message === "UNAUTHORIZED") return void onLogout();
-      setSocketDown(true);
-      clearTimeout(retry);
-      retry = setTimeout(() => socket.connect(), SOCKET_RETRY_MS);
-    });
+    const open = () => {
+      const origin = entryOrigin();
+      // Websocket only: the two servers share no polling session (D7-8).
+      socket = io(origin || undefined, { transports: ["websocket"], withCredentials: true });
+      socket.on("alert:new", (alert, delivered) => {
+        merge([alert]);
+        delivered();
+      });
+      socket.on("alert:updated", (alert) => merge([alert]));
+      socket.on("child:status", ({ child_id, ...status }) => {
+        keepStatus(child_id, status, Date.now());
+        keepMonitoring(child_id, status.monitoring_enabled);
+      });
+      socket.on("monitoring:changed", ({ child_id, enabled }) => {
+        keepMonitoring(child_id, enabled);
+        sync(child_id).catch(() => setSyncFailed(true));
+      });
+      socket.on("connect", () => {
+        setSocketDown(false);
+        setConnects((n) => n + 1);
+      });
+      // A refused handshake gives no reason (D7-8), so the API tells whether the session ended.
+      // The next try goes to the next entry point (D7-6); socket.io-client alone retries only the same origin.
+      socket.on("connect_error", () => {
+        setSocketDown(true);
+        socket.close();
+        leaveEntry(origin);
+        api.me().catch((err) => err instanceof ApiFailure && err.status === 401 && void onLogout());
+        clearTimeout(retry);
+        retry = setTimeout(open, SOCKET_RETRY_MS);
+      });
+    };
+    open();
     // Unmounting on logout or session end closes the socket, so no alert reaches a logged-out page.
     return () => {
       clearTimeout(retry);

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AreaMap } from "./AreaMap";
 
 type Call = { kind: string; args: unknown[] };
-const fake = vi.hoisted(() => ({ layers: [] as Call[], fits: [] as unknown[], click: null as null | ((e: unknown) => void) }));
+const fake = vi.hoisted(() => ({ tiles: [] as unknown[][], layers: [] as Call[], fits: [] as unknown[], click: null as null | ((e: unknown) => void) }));
 
 // jsdom has no SVG or canvas renderer, so the test checks what the component asks Leaflet to draw.
 vi.mock("leaflet", () => {
@@ -23,7 +23,7 @@ vi.mock("leaflet", () => {
   return {
     default: {
       map: () => map,
-      tileLayer: () => ({ addTo: () => undefined }),
+      tileLayer: (...args: unknown[]) => (fake.tiles.push(args), { addTo: () => undefined }),
       layerGroup: () => ({ addTo: () => ({ clearLayers: () => void fake.layers.splice(0) }) }),
       circleMarker: layer("circleMarker"),
       circle: layer("circle"),
@@ -45,6 +45,14 @@ afterEach(() => {
 });
 
 describe("AreaMap", () => {
+  it("D7-3: loads OSM France HOT tiles with the OSM, HOT and OSM France attribution", () => {
+    render(<AreaMap {...base} />);
+    const [url, opts] = fake.tiles[0] as [string, { attribution: string; subdomains: string }];
+    expect(url).toBe("https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png");
+    expect(opts.subdomains).toBe("abc");
+    expect(opts.attribution).toMatch(/OpenStreetMap<\/a> contributors, tiles: <a [^>]+>Humanitarian OSM Team<\/a>, hosted by <a [^>]+>OSM France<\/a>/);
+  });
+
   it("AC5: dims the child marker when the fix is stale", () => {
     const { rerender } = render(<AreaMap {...base} />);
     expect(marker().opacity).toBe(1);
