@@ -6,7 +6,7 @@ import pg from "pg";
 import { startAlertPush } from "./alert-push.ts";
 import { fail, privateAuthRoutes, publicAuthRoutes, requireAuth } from "./auth.ts";
 import { childRoutes } from "./children.ts";
-import { cleanupRateLimits, LIMITS, rateLimit, type Limits } from "./rate-limit.ts";
+import { cleanupRateLimits, LIMITS, rateLimiter, type Limits } from "./rate-limit.ts";
 import { createRealtime, type Realtime } from "./realtime.ts";
 
 interface AppOptions {
@@ -47,12 +47,13 @@ export function createApp(
     }
   });
   // Below /health, which the compose healthchecks call every few seconds.
-  app.use(rateLimit(pool, limits.ip, (req) => `ip:${req.ip}`));
-  app.post("/auth/login", rateLimit(pool, limits.login, (req) => `login:${req.ip}`));
+  const rateLimit = rateLimiter(pool);
+  app.use(rateLimit(limits.ip, (req) => `ip:${req.ip}`));
+  app.post("/auth/login", rateLimit(limits.login, (req) => `login:${req.ip}`));
   app.use(publicAuthRoutes(pool, jwtSecret));
   // Deny by default: every route mounted below this line needs a session.
   // The body is parsed only after the session check, so an anonymous caller gets 401 and costs no parsing.
-  app.use(requireAuth(jwtSecret), rateLimit(pool, limits.acct, (_req, res) => `acct:${res.locals.parentId}`), express.json());
+  app.use(requireAuth(jwtSecret), rateLimit(limits.acct, (_req, res) => `acct:${res.locals.parentId}`), express.json());
   app.use(privateAuthRoutes(pool));
   app.use(childRoutes(pool, realtime));
   app.use((_req, res) => fail(res, 404, "NOT_FOUND", "No such route"));

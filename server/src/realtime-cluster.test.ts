@@ -89,6 +89,15 @@ describe.skipIf(!testDatabaseUrl)("realtime across two servers (D7-9)", () => {
     expect(onTwo).toHaveLength(1);
   });
 
+  it("B7-R1: a child added on server 1 reaches a socket of the same parent on server 2", async () => {
+    const onTwo = await open(1);
+    const res = await call(0, "POST", "/children", { name: "Late" });
+    expect(res.status).toBe(201);
+    const { id } = (await res.json()) as { id: string };
+    expect((await call(0, "PUT", `/children/${id}/monitoring`, { enabled: true })).status).toBe(200);
+    await vi.waitFor(() => expect(onTwo).toEqual([["monitoring:changed", { child_id: id, enabled: true }]]));
+  });
+
   it("an ack on server 1 and a stop on server 1 reach a socket on server 2 in order", async () => {
     const onTwo = await open(1);
     const session = (await db.client.query("INSERT INTO monitoring_sessions (child_id) VALUES ($1) RETURNING id", [CHILD_A])).rows[0].id;

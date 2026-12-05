@@ -37,11 +37,6 @@ export function startAlertPush(connectionString: string, pool: pg.Pool, realtime
     realtime.emitLocal(childId, "child:status", { ...(await loadStatus(pool, childId)), child_id: childId });
   }
 
-  async function relay(payload: string): Promise<void> {
-    const { childId, event, args } = JSON.parse(payload);
-    realtime.emitLocal(childId, event, ...(args as [never]));
-  }
-
   function listen(): void {
     const c = new pg.Client({ connectionString, keepAlive: true });
     client = c;
@@ -55,7 +50,7 @@ export function startAlertPush(connectionString: string, pool: pg.Pool, realtime
     };
     c.on("error", reconnect);
     c.on("end", () => reconnect());
-    const handlers: Record<string, (payload: string) => Promise<void>> = { alert_push: push, child_status: status, realtime: relay };
+    const handlers: Record<string, (payload: string) => Promise<void>> = { alert_push: push, child_status: status, realtime: async (p) => realtime.receive(p) };
     c.on("notification", (n) => void handlers[n.channel]!(n.payload ?? "").catch(log));
     c.connect()
       .then(() => c.query("LISTEN alert_push; LISTEN child_status; LISTEN realtime"))

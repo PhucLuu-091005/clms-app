@@ -66,6 +66,25 @@ describe("entry point failover (D7-6)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  // B7-R5: a refused connection cannot be told from a reset after the request was sent.
+  it("a network error retries a GET, a PUT and the repeat-safe POSTs, but not POST /children or register", async () => {
+    fetchMock.mockImplementation(refused);
+    await expect(mod.api.addChild("An")).rejects.toThrow();
+    await expect(mod.api.register({ email: "e@x.y", password: "12345678" })).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const call of [
+      () => mod.api.children(),
+      () => mod.api.setMonitoring("c1", true),
+      () => mod.api.login({ email: "e@x.y", password: "12345678" }),
+      () => mod.api.logout(),
+      () => mod.api.ack("a1"),
+    ]) {
+      fetchMock.mockClear();
+      await expect(call()).rejects.toThrow();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    }
+  });
+
   it("retries only once: two dead entry points give the error", async () => {
     fetchMock.mockImplementation(refused);
     await expect(mod.api.children()).rejects.toThrow("Failed to fetch");

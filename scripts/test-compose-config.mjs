@@ -86,9 +86,21 @@ test("each entry point redirects HTTP to HTTPS and spreads /api/ and /socket.io/
   assert.match(conf, /listen 443 ssl;/);
   assert.match(conf, /server server-1:3000 resolve/);
   assert.match(conf, /server server-2:3000 resolve/);
-  assert.match(conf, /proxy_next_upstream error timeout http_502 http_503 http_504;/);
+  // B7-R2: the API's own 503 (DEGRADED) must not mark a server down.
+  assert.match(conf, /proxy_next_upstream error timeout;/);
   assert.match(conf, /proxy_connect_timeout 2s;/);
   // Overwrite, not append: the server trusts one hop, so a client-sent value must not reach req.ip.
   assert.equal(conf.match(/proxy_set_header X-Forwarded-For \$remote_addr;/g)?.length, 2);
   assert.doesNotMatch(conf, /\$proxy_add_x_forwarded_for/);
+});
+
+test("the page answers carry the CSP with base-uri and form-action, and nosniff", () => {
+  const conf = read("client/nginx.conf.template");
+  assert.match(conf, /Content-Security-Policy "[^"]*; base-uri 'none'; form-action 'self'"/);
+  assert.match(conf, /add_header X-Content-Type-Options nosniff always;/);
+});
+
+// B7-R9: the build bakes the stack's own ports into the page, so a shared tag would mix stacks.
+test("the lb image has no global tag", () => {
+  assert.doesNotMatch(read("docker-compose.yml"), /image: clms-lb/);
 });

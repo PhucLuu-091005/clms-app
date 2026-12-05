@@ -27,7 +27,7 @@ export function childRoutes(pool: pg.Pool, realtime: Realtime): express.Router {
       "INSERT INTO children (parent_id, name) VALUES ($1, $2) RETURNING id, name, NULL::text AS device_external_id",
       [res.locals.parentId, name],
     );
-    realtime.joinChild(res.locals.parentId, rows[0].id);
+    await realtime.joinChild(res.locals.parentId, rows[0].id);
     res.status(201).json(rows[0]);
   });
 

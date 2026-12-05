@@ -32,6 +32,9 @@ export function leaveEntry(origin: string) {
 }
 
 const GATEWAY_ERRORS = [502, 503, 504];
+// B7-R5: a browser cannot tell a refused connection from a reset after the request was sent, so a network error
+// resends only what is safe to repeat: GET, PUT (the PUT routes set a state) and these POSTs. POST /children is not.
+const REPEAT_SAFE_POST = /^\/(auth\/login|auth\/logout|alerts\/[^/]+\/ack)$/;
 
 async function send(path: string, init: RequestInit): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
@@ -48,8 +51,10 @@ async function send(path: string, init: RequestInit): Promise<Response> {
       // nginx answers these in HTML when no server behind it answers; the API's own 503 (DEGRADED) is JSON and final.
       if (last || !GATEWAY_ERRORS.includes(res.status) || res.headers.get("content-type")?.includes("json")) return res;
     } catch (err) {
+      const method = init.method ?? "GET";
       // A timed-out POST or PUT may have reached a server, so only a GET is sent again.
-      if (last || ((err as Error).name === "TimeoutError" && (init.method ?? "GET") !== "GET")) throw err;
+      const repeat = (err as Error).name === "TimeoutError" ? method === "GET" : method !== "POST" || REPEAT_SAFE_POST.test(path);
+      if (last || !repeat) throw err;
     }
     leaveEntry(origin);
   }
