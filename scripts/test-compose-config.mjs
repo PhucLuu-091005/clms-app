@@ -89,14 +89,27 @@ test("each entry point redirects HTTP to HTTPS and spreads /api/ and /socket.io/
   // B7-R2: the API's own 503 (DEGRADED) must not mark a server down.
   assert.match(conf, /proxy_next_upstream error timeout;/);
   assert.match(conf, /proxy_connect_timeout 2s;/);
+  // B7 QA: a paused server costs one read timeout that still fits the client's 5 s, and above the API's own 503 time.
+  const api = conf.split("location /api/ {")[1].split("}")[0];
+  assert.match(api, /proxy_read_timeout 4s;/);
+  // B7 QA: a DNS update of the `resolve` upstream during a failed connect stops nginx from trying the next server.
+  assert.match(api, /error_page 502 504 = @api_retry;/);
+  const retry = conf.split("location @api_retry {")[1].split(/\n  }/)[0];
+  assert.match(retry, /if \(\$request_method = POST\) \{\s*return 504;\s*\}/);
+  assert.match(retry, /proxy_pass http:\/\/api;/);
+  assert.match(retry, /proxy_read_timeout 4s;/);
+  // Above the Socket.IO ping interval (2 s), so only a hung server is cut.
+  assert.match(conf.split("location /socket.io/ {")[1].split("}")[0], /proxy_read_timeout 3s;/);
   // Overwrite, not append: the server trusts one hop, so a client-sent value must not reach req.ip.
-  assert.equal(conf.match(/proxy_set_header X-Forwarded-For \$remote_addr;/g)?.length, 2);
+  assert.equal(conf.match(/proxy_set_header X-Forwarded-For \$remote_addr;/g)?.length, 3);
   assert.doesNotMatch(conf, /\$proxy_add_x_forwarded_for/);
 });
 
 test("the page answers carry the CSP with base-uri and form-action, and nosniff", () => {
   const conf = read("client/nginx.conf.template");
   assert.match(conf, /Content-Security-Policy "[^"]*; base-uri 'none'; form-action 'self'"/);
+  assert.match(conf, /img-src 'self' data: https:\/\/\*\.tile\.openstreetmap\.fr;/);
+  assert.doesNotMatch(conf, /carto/i);
   assert.match(conf, /add_header X-Content-Type-Options nosniff always;/);
 });
 

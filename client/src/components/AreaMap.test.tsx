@@ -45,11 +45,12 @@ afterEach(() => {
 });
 
 describe("AreaMap", () => {
-  it("D7-3: loads CARTO Voyager tiles with the OSM and CARTO attribution", () => {
+  it("D7-3: loads OSM France HOT tiles with the OSM, HOT and OSM France attribution", () => {
     render(<AreaMap {...base} />);
-    const [url, opts] = fake.tiles[0] as [string, { attribution: string }];
-    expect(url).toBe("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png");
-    expect(opts.attribution).toMatch(/OpenStreetMap<\/a> contributors &copy; <a [^>]+>CARTO<\/a>/);
+    const [url, opts] = fake.tiles[0] as [string, { attribution: string; subdomains: string }];
+    expect(url).toBe("https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png");
+    expect(opts.subdomains).toBe("abc");
+    expect(opts.attribution).toMatch(/OpenStreetMap<\/a> contributors, tiles: <a [^>]+>Humanitarian OSM Team<\/a>, hosted by <a [^>]+>OSM France<\/a>/);
   });
 
   it("AC5: dims the child marker when the fix is stale", () => {
