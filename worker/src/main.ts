@@ -17,11 +17,13 @@ export function databasePool(): pg.Pool {
   }
   // The server-side limits end a lock wait in Postgres itself, so a timed-out transaction does not keep its row locks;
   // query_timeout still covers a database that stops answering.
+  // D8-5: statement_timeout fires before query_timeout, so with both replicas down a COMMIT stops its sync wait and
+  // commits on the primary alone: the child stays monitored and alerts still go out.
   const pool = new pg.Pool({
     connectionString,
     connectionTimeoutMillis: 2000,
     query_timeout: 2000,
-    options: "-c statement_timeout=2000 -c lock_timeout=1500",
+    options: "-c statement_timeout=1500 -c lock_timeout=1000",
   });
   // An idle client lost on a DB restart emits 'error'; unhandled, it would kill the process.
   pool.on("error", (err) => console.error("pg pool error:", err.message));
