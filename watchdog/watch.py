@@ -20,7 +20,8 @@ HTTP_TIMEOUT_S = 2
 UNHEALTHY_S = 15
 # A restarted container needs time to come up before the next restart.
 RESTART_GAP_S = 30
-NO_DECISION_S = 15
+# Lease + cycle: a normal takeover after a worker stops leaves a gap of about 15-16 s and must raise nothing.
+NO_DECISION_S = 20
 GPS_FRESH_S = 15
 FIX_STALE_S = 60
 
@@ -36,6 +37,7 @@ HEALTH = {
     "checker-c": "http://checker-c:3303/health",
 }
 NOTIFIERS = ["http://notifier-1:3400", "http://notifier-2:3400"]
+WORKER_SERVICES = ["worker-1", "worker-2"]
 ADAPTER_SERVICES = ["gps-adapter-1", "gps-adapter-2"]
 NOTIFIER_SERVICES = ["notifier-1", "notifier-2"]
 LABEL = "clms.watchdog=restart"
@@ -68,36 +70,53 @@ class Watchdog:
         self.log = log
         started = now()
         self.last_ok = {name: started for name in self.health}
+        self.up = {}
         self.restarted = {}
-        self.raised = set()
-        self.pending_seen = set()
+        self.sessions = []
+        self.db_ok = False
+        self.notifiers_down = False
+        # session id -> decision age when its NO_DECISION fault went out; a smaller age means a new decision.
+        self.no_decision = {}
+        self.gps_raised = set()
+        self.pending_seen = None
+        self.next_notifier = 0
         self.pool = ThreadPoolExecutor(len(self.health))
 
     def tick(self):
+        self.notifiers_down = False
         # The fault goes out before any restart, so a quick recovery cannot hide it from the parent.
         for rule in (self.check_sessions, self.check_pending, self.check_health):
             try:
                 rule()
             except Exception as err:
-                self.log(f"{rule.__name__} failed: {err}")
+                self.log(f"{rule.__name__} failed: {' | '.join(str(err).splitlines())}")
 
     def check_sessions(self):
-        seen = set()
-        for session_id, child_id, external_id, decision_age, fix_age in self.query(SESSIONS_SQL):
-            self.fault((session_id, "NO_DECISION"), child_id, decision_age > NO_DECISION_S, seen)
-            gps_path = fix_age > FIX_STALE_S and self.gps_fresh(external_id)
-            self.fault((session_id, "GPS_PATH"), child_id, gps_path, seen)
-            if gps_path:
+        self.db_ok = False
+        self.sessions = self.query(SESSIONS_SQL)
+        self.db_ok = True
+        live = {row[0] for row in self.sessions}
+        self.no_decision = {k: v for k, v in self.no_decision.items() if k in live}
+        gps = set()
+        for session_id, child_id, external_id, decision_age, fix_age in self.sessions:
+            self.raise_no_decision(session_id, child_id, decision_age, decision_age > NO_DECISION_S)
+            # Without decisions no fix is stored either; that case is rule b's, and an adapter restart does not help.
+            if decision_age <= NO_DECISION_S and fix_age > FIX_STALE_S and self.gps_fresh(external_id):
+                gps.add(session_id)
+                if session_id not in self.gps_raised and self.post_fault("GPS_PATH", child_id):
+                    self.gps_raised.add(session_id)
+                    self.log(f"MONITORING_FAULT GPS_PATH for child {child_id}")
                 self.restart(ADAPTER_SERVICES, f"GPS path stopped for child {child_id}")
-        self.raised &= seen
+        self.gps_raised &= gps
 
-    def fault(self, key, child_id, active, seen):
-        if not active:
+    def raise_no_decision(self, session_id, child_id, decision_age, active):
+        if decision_age >= self.no_decision.get(session_id, float("inf")):
+            self.no_decision[session_id] = decision_age
             return
-        seen.add(key)
-        if key not in self.raised and self.post_fault(key[1], child_id):
-            self.raised.add(key)
-            self.log(f"MONITORING_FAULT {key[1]} for child {child_id}")
+        self.no_decision.pop(session_id, None)
+        if active and self.post_fault("NO_DECISION", child_id):
+            self.no_decision[session_id] = decision_age
+            self.log(f"MONITORING_FAULT NO_DECISION for child {child_id}")
 
     def gps_fresh(self, external_id):
         try:
@@ -108,6 +127,9 @@ class Watchdog:
             return False
 
     def post_fault(self, reason, child_id):
+        # Both notifiers already failed in this round: the post waits for the next round instead of 4 s per session.
+        if self.notifiers_down:
+            return False
         body = json.dumps({"reason": reason, "child_id": child_id}).encode()
         for base in self.notifiers:
             request = urllib.request.Request(
@@ -119,24 +141,41 @@ class Watchdog:
                     return True
             except Exception as err:
                 self.log(f"fault post to {base} failed: {err}")
+        self.notifiers_down = True
         return False
 
-    # An alert stays PENDING while no tab is open, so one restart per alert, never a loop.
+    # An alert stays PENDING while no tab is open, so one notifier restart per alert, never a loop. Alerts already
+    # PENDING when the watchdog starts are not counted, so a watchdog restart restarts no notifier.
     def check_pending(self):
+        if not self.db_ok:
+            return
         ids = {row[0] for row in self.query(PENDING_SQL)}
-        for alert_id in sorted(ids - self.pending_seen):
+        for alert_id in sorted(ids - (self.pending_seen if self.pending_seen is not None else ids)):
             self.log(f"delivery fault: alert {alert_id} PENDING for over 30 s")
-            self.restart(NOTIFIER_SERVICES, f"alert {alert_id} not delivered")
+            unhealthy = [s for s in NOTIFIER_SERVICES if self.up.get(s) is False]
+            if not unhealthy:
+                unhealthy = [NOTIFIER_SERVICES[self.next_notifier]]
+                self.next_notifier = 1 - self.next_notifier
+            self.restart(unhealthy, f"alert {alert_id} not delivered")
         self.pending_seen = ids
 
     def check_health(self):
-        results = list(self.pool.map(self.healthy, self.health.values()))
+        self.up = dict(zip(self.health, self.pool.map(self.healthy, self.health.values())))
         t = self.now()
-        for name, ok in zip(self.health, results):
+        for name, ok in self.up.items():
             if ok:
                 self.last_ok[name] = t
-            elif t - self.last_ok[name] > UNHEALTHY_S:
-                self.restart([name], f"no healthy answer for {t - self.last_ok[name]:.0f} s")
+                continue
+            if t - self.last_ok[name] <= UNHEALTHY_S:
+                continue
+            # A DB client cannot recover while the database is down, and restarting it does not help.
+            if not self.db_ok and name in WORKER_SERVICES + NOTIFIER_SERVICES:
+                continue
+            # The restart lets the workers decide at once, so the gap could stay below rule b's limit.
+            if name in WORKER_SERVICES and not any(self.up.get(w) for w in WORKER_SERVICES):
+                for session_id, child_id, _external_id, decision_age, _fix_age in self.sessions:
+                    self.raise_no_decision(session_id, child_id, decision_age, True)
+            self.restart([name], f"no healthy answer for {t - self.last_ok[name]:.0f} s")
 
     def healthy(self, url):
         try:
@@ -155,19 +194,25 @@ class Watchdog:
         if not due:
             return
         try:
-            for c in self.docker.containers(self.project):
-                labels = c.get("Labels") or {}
-                service = labels.get("com.docker.compose.service")
-                # The list is filtered by label already; this check keeps an unlabelled container safe all the same.
-                if service not in due or labels.get("clms.watchdog") != "restart":
-                    continue
+            containers = self.docker.containers(self.project)
+        except Exception as err:
+            self.log(f"restart of {', '.join(due)} failed: {err}")
+            return
+        for c in containers:
+            labels = c.get("Labels") or {}
+            service = labels.get("com.docker.compose.service")
+            # The list is filtered by label already; this check keeps an unlabelled container safe all the same.
+            # A created container waits for its dependencies in compose up.
+            if service not in due or labels.get("clms.watchdog") != "restart" or c.get("State") == "created":
+                continue
+            try:
                 if c.get("State") == "paused":
                     self.docker.unpause(c["Id"])
                 self.docker.restart(c["Id"])
                 self.restarted[service] = t
                 self.log(f"restarted {service}: {why}")
-        except Exception as err:
-            self.log(f"restart of {', '.join(due)} failed: {err}")
+            except Exception as err:
+                self.log(f"restart of {service} ({c['Id']}) failed: {err}")
 
 
 class UnixConnection(http.client.HTTPConnection):
