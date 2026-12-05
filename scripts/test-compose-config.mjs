@@ -24,7 +24,7 @@ test("compose reads each secret from .env and holds no literal value", () => {
 
 test(".env.example defines every required variable", () => {
   const example = read(".env.example");
-  for (const name of ["POSTGRES_PASSWORD", "JWT_SECRET", "INTERNAL_TOKEN", "CLIENT_PORT"]) {
+  for (const name of ["POSTGRES_PASSWORD", "JWT_SECRET", "INTERNAL_TOKEN", "LB1_HTTP_PORT", "LB1_HTTPS_PORT", "LB2_HTTP_PORT", "LB2_HTTPS_PORT"]) {
     assert.match(example, new RegExp(`^${name}=`, "m"));
   }
 });
@@ -61,4 +61,34 @@ test("the worker waits for healthy checkers", () => {
   for (const name of ["checker-a", "checker-b", "checker-c"]) {
     assert.match(service, new RegExp(`${name}: \\{ condition: service_healthy \\}`), name);
   }
+});
+
+const service = (name) => read("docker-compose.yml").split(new RegExp(`^  ${name}:\\n`, "m"))[1]?.split(/\n\n/)[0];
+
+// CM-69 FT-1/AR-1: two API servers behind two entry points; one of each may die.
+test("two API servers and two entry points replace server and client", () => {
+  assert.equal(service("server"), undefined);
+  assert.equal(service("client"), undefined);
+  const compose = read("docker-compose.yml");
+  const block = (anchor) => compose.split(new RegExp(`^x-${anchor}: &${anchor}\\n`, "m"))[1].split(/\n\n/)[0];
+  for (const [name, anchor] of [["server-1", "api"], ["server-2", "api"], ["lb-1", "lb"], ["lb-2", "lb"]]) {
+    assert.match(service(name) ?? "", new RegExp(`<<: \\*${anchor}`), name);
+    assert.match(block(anchor), /healthcheck:/, anchor);
+  }
+  assert.match(service("lb-1"), /"\$\{LB1_HTTP_PORT:-18080\}:80", "\$\{LB1_HTTPS_PORT:-18443\}:443"/);
+  assert.match(service("lb-2"), /"\$\{LB2_HTTP_PORT:-18081\}:80", "\$\{LB2_HTTPS_PORT:-18444\}:443"/);
+  assert.doesNotMatch(read("docker-compose.yml"), /CLIENT_PORT/);
+});
+
+test("each entry point redirects HTTP to HTTPS and spreads /api/ and /socket.io/ over both servers", () => {
+  const conf = read("client/nginx.conf.template");
+  assert.match(conf, /listen 80;[\s\S]*return 301 https:\/\/\$host:\$\{HTTPS_PORT\}\$request_uri;/);
+  assert.match(conf, /listen 443 ssl;/);
+  assert.match(conf, /server server-1:3000 resolve/);
+  assert.match(conf, /server server-2:3000 resolve/);
+  assert.match(conf, /proxy_next_upstream error timeout http_502 http_503 http_504;/);
+  assert.match(conf, /proxy_connect_timeout 2s;/);
+  // Overwrite, not append: the server trusts one hop, so a client-sent value must not reach req.ip.
+  assert.equal(conf.match(/proxy_set_header X-Forwarded-For \$remote_addr;/g)?.length, 2);
+  assert.doesNotMatch(conf, /\$proxy_add_x_forwarded_for/);
 });

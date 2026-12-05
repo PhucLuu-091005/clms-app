@@ -1,0 +1,54 @@
+# The official image runs envsubst on this file at start: ${HTTPS_PORT}, ${LB1_HTTPS_PORT}, ${LB2_HTTPS_PORT} come from compose.
+
+# Docker DNS. With `resolve`, nginx follows a restarted server to its new IP instead of answering 502 until it restarts.
+resolver 127.0.0.11 valid=5s ipv6=off;
+
+# The upstream address shows which server answered (FT-1 check).
+log_format upstream '$remote_addr "$request" $status upstream=$upstream_addr $upstream_response_time';
+
+upstream api {
+  zone api 64k;
+  server server-1:3000 resolve max_fails=1 fail_timeout=5s;
+  server server-2:3000 resolve max_fails=1 fail_timeout=5s;
+}
+
+server {
+  listen 80;
+  return 301 https://$host:${HTTPS_PORT}$request_uri;
+}
+
+server {
+  listen 443 ssl;
+  # Demo-only self-signed certificate for localhost, made at image build (client/Dockerfile).
+  ssl_certificate /etc/nginx/certs/clms.crt;
+  ssl_certificate_key /etc/nginx/certs/clms.key;
+  root /usr/share/nginx/html;
+  access_log /var/log/nginx/access.log upstream;
+
+  # A dead server costs one 2 s connect timeout, then the other server answers.
+  # nginx does not resend a POST or PUT that it already sent to a server.
+  proxy_next_upstream error timeout http_502 http_503 http_504;
+  proxy_connect_timeout 2s;
+
+  location /api/ {
+    rewrite ^/api/(.*)$ /$1 break;
+    proxy_pass http://api;
+    proxy_read_timeout 10s;
+    # Overwrite, not append: the server trusts one hop, so a client-sent value must not reach req.ip.
+    proxy_set_header X-Forwarded-For $remote_addr;
+  }
+
+  location /socket.io/ {
+    proxy_pass http://api;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header X-Forwarded-For $remote_addr;
+  }
+
+  location / {
+    # Leaflet sets inline styles; after a failover the page calls the other entry point (D7-6).
+    add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: https://*.basemaps.cartocdn.com; style-src 'self' 'unsafe-inline'; connect-src 'self' https://localhost:${LB1_HTTPS_PORT} https://localhost:${LB2_HTTPS_PORT} wss://localhost:${LB1_HTTPS_PORT} wss://localhost:${LB2_HTTPS_PORT}; frame-ancestors 'none'" always;
+    try_files $uri /index.html;
+  }
+}

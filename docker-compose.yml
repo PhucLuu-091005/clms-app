@@ -6,6 +6,34 @@ x-server: &server
   environment:
     DATABASE_URL: postgres://clms:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/clms
     JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+    # D7-7: a page served by one entry point calls the other after a failover.
+    CORS_ORIGINS: &origins "https://localhost:${LB1_HTTPS_PORT:-18443},https://localhost:${LB2_HTTPS_PORT:-18444}"
+
+# Two copies of one image; the rate limit and the realtime events go through the database, so no sticky sessions (D7-1, D7-9).
+x-api: &api
+  <<: *server
+  depends_on: { migrate: { condition: service_completed_successfully } }
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+    interval: 5s
+    timeout: 3s
+    retries: 12
+
+# The nginx entry points (CM-69). Each serves the page and spreads /api/ and /socket.io/ over both servers.
+x-lb: &lb
+  image: clms-lb
+  build:
+    context: .
+    dockerfile: client/Dockerfile
+    args: { VITE_ENTRY_ORIGINS: *origins }
+  depends_on:
+    server-1: { condition: service_healthy }
+    server-2: { condition: service_healthy }
+  healthcheck:
+    test: ["CMD", "curl", "-fsk", "-o", "/dev/null", "https://127.0.0.1/"]
+    interval: 5s
+    timeout: 3s
+    retries: 12
 
 services:
   db:
@@ -27,14 +55,11 @@ services:
     depends_on: { db: { condition: service_healthy } }
     restart: "no"
 
-  server:
-    <<: *server
-    depends_on: { migrate: { condition: service_completed_successfully } }
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
-      interval: 5s
-      timeout: 3s
-      retries: 12
+  server-1:
+    <<: *api
+
+  server-2:
+    <<: *api
 
   # Reuses the server image, which holds data/exports: gps-cloud has no dependencies of its own.
   gps-cloud:
@@ -143,15 +168,21 @@ services:
       timeout: 3s
       retries: 12
 
-  client:
-    build: { context: ., dockerfile: client/Dockerfile }
-    ports: ["${CLIENT_PORT:-8080}:80"]
-    depends_on: { server: { condition: service_healthy } }
-    healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
-      interval: 5s
-      timeout: 3s
-      retries: 12
+  lb-1:
+    <<: *lb
+    ports: ["${LB1_HTTP_PORT:-18080}:80", "${LB1_HTTPS_PORT:-18443}:443"]
+    environment:
+      HTTPS_PORT: ${LB1_HTTPS_PORT:-18443}
+      LB1_HTTPS_PORT: ${LB1_HTTPS_PORT:-18443}
+      LB2_HTTPS_PORT: ${LB2_HTTPS_PORT:-18444}
+
+  lb-2:
+    <<: *lb
+    ports: ["${LB2_HTTP_PORT:-18081}:80", "${LB2_HTTPS_PORT:-18444}:443"]
+    environment:
+      HTTPS_PORT: ${LB2_HTTPS_PORT:-18444}
+      LB1_HTTPS_PORT: ${LB1_HTTPS_PORT:-18443}
+      LB2_HTTPS_PORT: ${LB2_HTTPS_PORT:-18444}
 
 volumes:
   dbdata:
