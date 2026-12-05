@@ -72,12 +72,12 @@ The `watchdog` container checks every 2 s:
 
 | Check | Action |
 | --- | --- |
-| `/health` of `worker-*`, `notifier-*`, `gps-adapter-*`, `checker-a/b/c` gives no healthy answer for more than 15 s | Restart that container. A paused container is unpaused first. |
-| A child with monitoring on has no decision for more than 15 s | `MONITORING_FAULT` with reason `NO_DECISION` |
-| `gps-cloud` has a fix newer than 15 s, but the newest stored fix of the child is older than 60 s | `MONITORING_FAULT` with reason `GPS_PATH`, and restart both adapters |
-| An alert stays `PENDING` for more than 30 s | Log a delivery fault and restart both notifiers, once per alert |
+| `/health` of `worker-*`, `notifier-*`, `gps-adapter-*`, `checker-a/b/c` gives no healthy answer for more than 15 s | Restart that container. A paused container is unpaused first. When no worker is healthy, first send `MONITORING_FAULT` with reason `NO_DECISION` for each child with monitoring on. While the database does not answer, the watchdog restarts no worker and no notifier. |
+| A child with monitoring on has no decision for more than 20 s (lease 15 s + cycle 5 s) | `MONITORING_FAULT` with reason `NO_DECISION` |
+| The child gets decisions and `gps-cloud` has a fix newer than 15 s, but the newest stored fix of the child is older than 60 s | `MONITORING_FAULT` with reason `GPS_PATH`, and restart both adapters |
+| An alert stays `PENDING` for more than 30 s | Log a delivery fault and restart one notifier, once per alert: an unhealthy one, else `notifier-1` and `notifier-2` in turn. Alerts that are `PENDING` when the watchdog starts do not count. |
 
-The watchdog restarts a container at most once per 30 s, and only a container with the label `clms.watchdog=restart` in its own compose project. It sends the fault to `notifier-1`, else `notifier-2`, with `INTERNAL_TOKEN`. It publishes no port. It reads the Docker socket, which gives full control of Docker on the host: use it on a demo machine only.
+The watchdog sends one fault per episode. It restarts a container at most once per 30 s, never a container in the `created` state, and only a container with the label `clms.watchdog=restart` in its own compose project. It sends the fault to `notifier-1`, else `notifier-2`, with `INTERNAL_TOKEN`. It publishes no port. It reads the Docker socket, which gives full control of Docker on the host: use it on a demo machine only.
 
 ## Database cluster
 

@@ -58,6 +58,7 @@ class FakeDocker:
         self.list = containers
         self.calls = []
         self.fail = False
+        self.broken = set()
 
     def containers(self, project):
         self.calls.append(("list", project))
@@ -69,6 +70,8 @@ class FakeDocker:
         self.calls.append(("unpause", cid))
 
     def restart(self, cid):
+        if cid in self.broken:
+            raise RuntimeError(f"no such container {cid}")
         self.calls.append(("restart", cid))
         self.on_restart()
 
@@ -172,14 +175,44 @@ class WatchdogTest(unittest.TestCase):
         )
         self.assertIn(("list", "clms-test"), self.docker.calls)
 
-    def test_a_the_fault_goes_out_before_the_restart_of_the_same_round(self):
+    def test_a_r1_no_worker_healthy_raises_no_decision_before_the_restart_even_with_a_recent_decision(self):
         self.stub.routes["/worker-1/health"] = (503, {})
+        self.stub.routes["/worker-2/health"] = (503, {})
         self.at(0)
         faults_at_restart = []
         self.docker.on_restart = lambda: faults_at_restart.append(len(self.faults()))
-        self.sessions = [(SESSION, CHILD, "phone-child-a", 16.0, 5.0)]
+        # The last decision came after the last healthy answer, so rule b alone is still below its limit.
+        self.sessions = [(SESSION, CHILD, "phone-child-a", 15.5, 5.0)]
         self.at(16)
-        self.assertEqual(faults_at_restart, [1])
+        self.assertEqual(self.faults(), [{"reason": "NO_DECISION", "child_id": CHILD}])
+        self.assertEqual(faults_at_restart, [1, 1])
+        self.sessions = [(SESSION, CHILD, "phone-child-a", 21.0, 5.0)]
+        self.at(18)
+        self.assertEqual(len(self.faults()), 1)
+
+    def test_a_r1_one_healthy_worker_raises_no_fault_on_the_restart_of_the_other(self):
+        self.stub.routes["/worker-1/health"] = (503, {})
+        self.sessions = [(SESSION, CHILD, "phone-child-a", 15.5, 5.0)]
+        self.at(0)
+        self.at(16)
+        self.assertEqual(self.docker.restarted(), ["id-worker-1"])
+        self.assertEqual(self.faults(), [])
+
+    def test_a_skips_a_container_in_the_created_state(self):
+        self.docker.list = [container("worker-1", state="created"), container("worker-2")]
+        self.stub.routes["/worker-1/health"] = (503, {})
+        self.stub.routes["/worker-2/health"] = (503, {})
+        self.at(0)
+        self.at(16)
+        self.assertEqual(self.docker.restarted(), ["id-worker-2"])
+
+    def test_a_one_failing_container_does_not_stop_the_restart_of_the_next(self):
+        self.docker.broken = {"id-gps-adapter-1"}
+        self.gps_fix(5)
+        self.sessions = [(SESSION, CHILD, "phone-child-a", 3.0, 61.0)]
+        self.at(0)
+        self.assertEqual(self.docker.restarted(), ["id-gps-adapter-2"])
+        self.assertTrue(any("id-gps-adapter-1" in line for line in self.lines))
 
     def test_a_never_restarts_a_container_without_the_label(self):
         self.docker.list = [container("worker-1", labelled=False)]
@@ -189,10 +222,11 @@ class WatchdogTest(unittest.TestCase):
         self.assertEqual(self.docker.restarted(), [])
 
     def test_b_raises_no_decision_once_per_episode_through_notifier_1_with_the_token(self):
-        self.sessions = [(SESSION, CHILD, "phone-child-a", 14.0, 5.0)]
+        # R2: 20 s = lease + cycle, so a normal takeover (gap about 15-16 s) raises nothing.
+        self.sessions = [(SESSION, CHILD, "phone-child-a", 19.0, 5.0)]
         self.at(0)
         self.assertEqual(self.faults(), [])
-        self.sessions = [(SESSION, CHILD, "phone-child-a", 16.0, 5.0)]
+        self.sessions = [(SESSION, CHILD, "phone-child-a", 21.0, 5.0)]
         self.at(2)
         self.at(4)
         self.assertEqual(self.stub.posts("/n1/internal/monitoring-fault"), [{"reason": "NO_DECISION", "child_id": CHILD}])
@@ -202,14 +236,14 @@ class WatchdogTest(unittest.TestCase):
         self.assertEqual(headers["content-type"], "application/json")
         self.sessions = [(SESSION, CHILD, "phone-child-a", 1.0, 1.0)]
         self.at(6)
-        self.sessions = [(SESSION, CHILD, "phone-child-a", 16.0, 5.0)]
+        self.sessions = [(SESSION, CHILD, "phone-child-a", 21.0, 5.0)]
         self.at(8)
         self.assertEqual(len(self.faults()), 2)
 
     def test_b_falls_back_to_notifier_2_and_retries_a_failed_post(self):
         self.stub.routes["/n1/internal/monitoring-fault"] = (500, {})
         self.stub.routes["/n2/internal/monitoring-fault"] = (503, {})
-        self.sessions = [(SESSION, CHILD, "phone-child-a", 20.0, 5.0)]
+        self.sessions = [(SESSION, CHILD, "phone-child-a", 25.0, 5.0)]
         self.at(0)
         self.assertEqual(len(self.stub.posts("/n2/internal/monitoring-fault")), 1)
         self.stub.routes["/n2/internal/monitoring-fault"] = (200, {"created": 1})
@@ -217,6 +251,16 @@ class WatchdogTest(unittest.TestCase):
         self.assertEqual(len(self.stub.posts("/n2/internal/monitoring-fault")), 2)
         self.at(4)
         self.assertEqual(len(self.stub.posts("/n2/internal/monitoring-fault")), 2)
+
+    def test_b_after_both_notifiers_fail_the_other_posts_of_the_round_wait(self):
+        self.stub.routes["/n1/internal/monitoring-fault"] = (500, {})
+        self.stub.routes["/n2/internal/monitoring-fault"] = (500, {})
+        other = "22222222-2222-4222-8222-222222222222"
+        self.sessions = [(SESSION, CHILD, "phone-child-a", 25.0, 5.0), (other, CHILD, "phone-child-a", 25.0, 5.0)]
+        self.at(0)
+        self.assertEqual(len(self.faults()), 2)
+        self.at(2)
+        self.assertEqual(len(self.faults()), 4)
 
     def test_c_fresh_cloud_fix_with_a_stale_stored_fix_raises_gps_path_and_restarts_both_adapters(self):
         self.gps_fix(5)
@@ -228,6 +272,13 @@ class WatchdogTest(unittest.TestCase):
         self.assertEqual(len(self.faults()), 1)
         self.assertEqual(len(self.docker.restarted()), 2)
 
+    def test_c_no_gps_fault_while_no_worker_decides(self):
+        self.gps_fix(5)
+        self.sessions = [(SESSION, CHILD, "phone-child-a", 25.0, 61.0)]
+        self.at(0)
+        self.assertEqual(self.faults(), [{"reason": "NO_DECISION", "child_id": CHILD}])
+        self.assertEqual(self.docker.restarted(), [])
+
     def test_c_no_gps_fault_when_the_cloud_fix_is_old_or_the_stored_fix_is_recent(self):
         self.gps_fix(20)
         self.sessions = [(SESSION, CHILD, "phone-child-a", 3.0, 61.0)]
@@ -238,30 +289,50 @@ class WatchdogTest(unittest.TestCase):
         self.assertEqual(self.faults(), [])
         self.assertEqual(self.docker.restarted(), [])
 
-    def test_d_restarts_both_notifiers_once_per_pending_alert(self):
-        self.pending = [("alert-1",)]
+    def test_d_restarts_one_healthy_notifier_per_pending_alert_in_turn_and_never_loops(self):
         self.at(0)
-        self.assertEqual(self.docker.restarted(), ["id-notifier-1", "id-notifier-2"])
-        for t in range(2, 120, 2):
+        self.pending = [("alert-1",)]
+        self.at(2)
+        self.assertEqual(self.docker.restarted(), ["id-notifier-1"])
+        for t in range(4, 120, 2):
             self.at(t)
-        self.assertEqual(len(self.docker.restarted()), 2)
+        self.assertEqual(self.docker.restarted(), ["id-notifier-1"])
         self.assertTrue(any("alert-1" in line for line in self.lines))
         self.pending = [("alert-1",), ("alert-2",)]
         self.at(122)
-        self.assertEqual(len(self.docker.restarted()), 4)
+        self.assertEqual(self.docker.restarted(), ["id-notifier-1", "id-notifier-2"])
 
-    def test_survives_a_database_error_and_still_checks_health(self):
-        self.db_error = RuntimeError("db down")
-        self.stub.routes["/worker-1/health"] = (503, {})
+    def test_d_restarts_only_the_unhealthy_notifier(self):
+        self.stub.routes["/notifier-2/health"] = (503, {})
+        self.at(0)
+        self.pending = [("alert-1",)]
+        self.at(2)
+        self.assertEqual(self.docker.restarted(), ["id-notifier-2"])
+
+    def test_d_ignores_alerts_already_pending_when_the_watchdog_starts(self):
+        self.pending = [("alert-1",)]
+        for t in range(0, 20, 2):
+            self.at(t)
+        self.assertEqual(self.docker.restarted(), [])
+
+    def test_a_database_error_stops_restarts_of_db_clients_only_and_logs_one_line_per_round(self):
+        self.db_error = RuntimeError("db down\nsecond line")
+        for name in ("worker-1", "notifier-1", "gps-adapter-1"):
+            self.stub.routes[f"/{name}/health"] = (503, {})
         self.at(0)
         self.at(16)
-        self.assertEqual(self.docker.restarted(), ["id-worker-1"])
-        self.assertTrue(any("db down" in line for line in self.lines))
+        self.assertEqual(self.docker.restarted(), ["id-gps-adapter-1"])
+        db_lines = [line for line in self.lines if "db down" in line]
+        self.assertEqual(len(db_lines), 2)
+        self.assertTrue(all("\n" not in line for line in db_lines))
+        self.db_error = None
+        self.at(18)
+        self.assertEqual(sorted(self.docker.restarted()), ["id-gps-adapter-1", "id-notifier-1", "id-worker-1"])
 
     def test_survives_a_docker_error_and_still_raises_faults(self):
         self.docker.fail = True
         self.stub.routes["/worker-1/health"] = (503, {})
-        self.sessions = [(SESSION, CHILD, "phone-child-a", 16.0, 5.0)]
+        self.sessions = [(SESSION, CHILD, "phone-child-a", 21.0, 5.0)]
         self.at(0)
         self.at(16)
         self.assertEqual(len(self.faults()), 1)
