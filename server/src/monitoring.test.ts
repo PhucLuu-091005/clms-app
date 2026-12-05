@@ -160,6 +160,45 @@ describe.skipIf(!testDatabaseUrl)("monitoring API", () => {
     expect((await sessions(child)).filter((x) => x.open)).toHaveLength(1);
   });
 
+  // B8 D8-4: with both replicas down a COMMIT waits for ever; the client's query_timeout must give the answer in <= 3 s.
+  it("a COMMIT that does not answer gives 503 DEGRADED within 3 s and does not say nothing changed", async () => {
+    const child = await addChild();
+    await put(child, { enabled: true });
+    const hangingCommit = {
+      query: pool.query.bind(pool),
+      connect: async () => {
+        const c = new pg.Client({ connectionString: db.url, query_timeout: 2000 });
+        await c.connect();
+        const run = c.query.bind(c) as (...a: unknown[]) => Promise<unknown>;
+        c.query = ((text: unknown, ...rest: unknown[]) => run(text === "COMMIT" ? "SELECT pg_sleep(10)" : text, ...rest)) as typeof c.query;
+        (c as unknown as { release: (destroy?: boolean) => void }).release = () => void c.end();
+        return c;
+      },
+    } as unknown as pg.Pool;
+    const { s: srv, url } = await listen(hangingCommit);
+    const started = performance.now();
+    const res = await call("PUT", `/children/${child}/monitoring`, cookieA, { enabled: false }, undefined, url);
+    const elapsed = performance.now() - started;
+    srv.close();
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ code: "DEGRADED", message: "The database did not confirm the change. Reload to see the current state." });
+    expect(elapsed).toBeLessThan(3000);
+  });
+
+  it("a read that times out says nothing changed", async () => {
+    const child = await addChild();
+    const timesOut = {
+      query: (text: unknown, ...rest: unknown[]) =>
+        String(text).startsWith("SELECT EXISTS") ? Promise.reject(new Error("Query read timeout")) : (pool.query as (...a: unknown[]) => unknown)(text, ...rest),
+      connect: pool.connect.bind(pool),
+    } as unknown as pg.Pool;
+    const { s: srv, url } = await listen(timesOut);
+    const res = await call("GET", `/children/${child}/monitoring`, cookieA, undefined, undefined, url);
+    srv.close();
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ code: "DEGRADED", message: "The database is unavailable. Nothing changed." });
+  });
+
   it("AC3: the state survives a new app on a new pool", async () => {
     const child = await addChild();
     await put(child, { enabled: true });

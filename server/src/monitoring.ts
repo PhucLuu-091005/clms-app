@@ -25,7 +25,7 @@ async function stopMonitoring(pool: pg.Pool, childId: string): Promise<Alert[]> 
     client.release();
     return rows;
   } catch (err) {
-    await client.query("ROLLBACK").catch(() => {});
+    // No ROLLBACK: after a query timeout it would wait behind the hung COMMIT; closing the connection rolls back.
     client.release(true);
     throw err;
   }
