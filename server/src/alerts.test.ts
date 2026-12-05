@@ -19,7 +19,7 @@ describe.skipIf(!testDatabaseUrl)("alerts API (CM-37, CM-68)", () => {
   let cookieA: string;
   let session: string;
   const realtime = createRealtime(null as unknown as pg.Pool, SECRET);
-  const emitted = vi.spyOn(realtime, "emitToChild");
+  const emitted = vi.spyOn(realtime, "emitToChild").mockResolvedValue();
 
   beforeAll(async () => {
     db = await freshDatabase();

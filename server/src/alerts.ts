@@ -33,7 +33,7 @@ export function addAlertRoutes(router: express.Router, pool: pg.Pool, realtime: 
       [alertId],
     );
     if (rows[0]) {
-      realtime.emitToChild(rows[0].child_id, "alert:updated", rows[0]);
+      await realtime.emitToChild(rows[0].child_id, "alert:updated", rows[0]);
       return res.json(rows[0]);
     }
     const current = (await pool.query<Alert>(`SELECT ${COLUMNS} FROM alerts WHERE id = $1`, [alertId])).rows[0];

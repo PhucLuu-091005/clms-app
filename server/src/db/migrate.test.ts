@@ -8,7 +8,7 @@ import { freshDatabase, testDatabaseUrl } from "./test-db.js";
 
 const TABLES = [
   "alerts", "areas", "audit_log", "checker_faults", "children", "decisions", "devices",
-  "heartbeats", "location_fixes", "monitoring_sessions", "parents", "schema_migrations", "worker_leases",
+  "heartbeats", "location_fixes", "monitoring_sessions", "parents", "rate_limits", "schema_migrations", "worker_leases",
 ];
 
 describe.skipIf(!testDatabaseUrl)("migrate", () => {
@@ -22,7 +22,7 @@ describe.skipIf(!testDatabaseUrl)("migrate", () => {
   afterAll(() => db.drop());
 
   it("creates every table on an empty database", async () => {
-    expect(await migrate(client)).toEqual(["001_init.sql"]);
+    expect(await migrate(client)).toEqual(["001_init.sql", "002_rate_limits.sql"]);
     const { rows } = await client.query(
       "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename",
     );
@@ -31,8 +31,8 @@ describe.skipIf(!testDatabaseUrl)("migrate", () => {
 
   it("applies nothing on a second run", async () => {
     expect(await migrate(client)).toEqual([]);
-    const { rows } = await client.query("SELECT version FROM schema_migrations");
-    expect(rows).toEqual([{ version: "001_init.sql" }]);
+    const { rows } = await client.query("SELECT version FROM schema_migrations ORDER BY version");
+    expect(rows).toEqual([{ version: "001_init.sql" }, { version: "002_rate_limits.sql" }]);
   });
 
   it("gives every table a primary key and keeps all tables logged for replication", async () => {

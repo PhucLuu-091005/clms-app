@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import http from "node:http";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import net, { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -177,7 +178,7 @@ describe("control API", () => {
     const c = await cloud();
     const socket = net.connect(c.port, "127.0.0.1");
     await new Promise((resolve) => socket.once("connect", resolve));
-    socket.write("POST /control HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"fault\":");
+    socket.write("POST /control HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"fault\":");
     await new Promise((resolve) => setTimeout(resolve, 50));
     socket.destroy();
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -190,6 +191,40 @@ describe("control API", () => {
     const res = await c.control({ fault: "http500" }, { "content-type": "text/plain" });
     expect(res.status).toBe(415);
     expect(await (await c.get("/control/state")).json()).toMatchObject({ fault: "none" });
+  });
+});
+
+// D7-10: a DNS-rebinding page reaches the server under its own host name, so only the local and compose names pass.
+describe("Host allowlist", () => {
+  const raw = (port: number, path: string, host: string, body?: string) =>
+    new Promise<number>((resolve, reject) => {
+      const headers = { host, ...(body ? { "content-type": "application/json" } : {}) };
+      http
+        .request({ host: "127.0.0.1", port, path, method: body ? "POST" : "GET", headers }, (res) => {
+          res.resume();
+          resolve(res.statusCode!);
+        })
+        .on("error", reject)
+        .end(body);
+    });
+
+  it("answers 403 to a foreign Host on every route except /health", async () => {
+    const c = await cloud();
+    for (const path of ["/control", "/control/state", "/devices/phone-child-a/latest"]) {
+      expect(await raw(c.port, path, "evil.example")).toBe(403);
+      expect(await raw(c.port, path, `evil.example:${c.port}`)).toBe(403);
+    }
+    expect(await raw(c.port, "/health", "evil.example")).toBe(200);
+    expect(await raw(c.port, "/control", "evil.example", JSON.stringify({ fault: "http500" }))).toBe(403);
+    expect(await (await c.get("/control/state")).json()).toMatchObject({ fault: "none" });
+  });
+
+  it("accepts the local names on any port and the compose name", async () => {
+    const c = await cloud();
+    for (const host of [`127.0.0.1:${c.port}`, "127.0.0.1:13200", "localhost:13200", "localhost", "gps-cloud:3200"]) {
+      expect(await raw(c.port, "/control/state", host)).toBe(200);
+    }
+    expect(await raw(c.port, "/control/state", "gps-cloud:9999")).toBe(403);
   });
 });
 

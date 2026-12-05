@@ -7,7 +7,7 @@ import { loadStatus } from "./status.ts";
 import { createApp } from "./index.js";
 import { createRealtime } from "./realtime.ts";
 import { migrate, seed } from "./db/migrate.js";
-import { freshDatabase, testDatabaseUrl } from "./db/test-db.js";
+import { freshDatabase, NO_LIMITS, testDatabaseUrl } from "./db/test-db.js";
 
 const SECRET = "test-secret-test-secret-test-secret-0123";
 const CHILD_A = "00000000-0000-4000-8000-0000000000a2";
@@ -26,7 +26,7 @@ describe.skipIf(!testDatabaseUrl)("alert push (CM-67)", () => {
   const listener = () =>
     vi.waitFor(async () => {
       const { rows } = await pool.query(
-        "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND query = 'LISTEN alert_push; LISTEN child_status' AND state = 'idle'",
+        "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND query = 'LISTEN alert_push; LISTEN child_status; LISTEN realtime' AND state = 'idle'",
       );
       expect(rows).toHaveLength(1);
       return rows[0].pid as number;
@@ -41,7 +41,7 @@ describe.skipIf(!testDatabaseUrl)("alert push (CM-67)", () => {
     pool = new pg.Pool({ connectionString: db.url });
     realtime = createRealtime(pool, SECRET);
     server = await new Promise((resolve) => {
-      const s = createApp(pool, SECRET, realtime).listen(0, "127.0.0.1", () => resolve(s));
+      const s = createApp(pool, SECRET, realtime, { limits: NO_LIMITS }).listen(0, "127.0.0.1", () => resolve(s));
     });
     realtime.io.attach(server);
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
