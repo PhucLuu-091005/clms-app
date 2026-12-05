@@ -38,7 +38,8 @@ export function startAlertPush(connectionString: string, pool: pg.Pool, realtime
   }
 
   function listen(): void {
-    const c = new pg.Client({ connectionString, keepAlive: true });
+    // D8-7: a connect to a dead primary fails fast, and keepalive notices a LISTEN connection that a failover dropped.
+    const c = new pg.Client({ connectionString, connectionTimeoutMillis: 2000, keepAlive: true, keepAliveInitialDelayMillis: 10_000 });
     client = c;
     let lost = false;
     const reconnect = (err?: unknown) => {
