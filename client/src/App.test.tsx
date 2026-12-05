@@ -3,7 +3,11 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Alert, Area, ChildStatus } from "@clms/shared";
 import { App } from "./App";
+import type { AreaMap } from "./components/AreaMap";
+
+type MapProps = Parameters<typeof AreaMap>[0];
 
 const socket = vi.hoisted(() => ({
   handlers: {} as Record<string, (...args: unknown[]) => void>,
@@ -16,6 +20,15 @@ const socket = vi.hoisted(() => ({
 }));
 vi.mock("socket.io-client", () => ({ io: () => socket }));
 
+// Leaflet needs SVG and canvas, which jsdom lacks; the stub records the props and lets a test click the map.
+const map = vi.hoisted(() => ({ props: null as null | MapProps }));
+vi.mock("./components/AreaMap", () => ({
+  AreaMap: (p: MapProps) => {
+    map.props = p;
+    return <div data-testid="map" />;
+  },
+}));
+
 const PARENT = { id: "p1", email: "parent.a@clms.test" };
 const GOOD = "Correct-pass-1";
 
@@ -23,9 +36,26 @@ function json(status: number, body?: unknown) {
   return new Response(body === undefined ? null : JSON.stringify(body), { status });
 }
 
+const OFF_STATUS: ChildStatus = {
+  monitoring_enabled: false,
+  decision: null,
+  decided_at: null,
+  fix: null,
+  fix_recorded_at: null,
+  fix_age_s: null,
+  stale: true,
+  reason: "MONITORING_OFF",
+};
+
 let session: boolean;
 let children: Array<{ id: string; name: string; device_external_id: string | null }>;
 let fetchMock: ReturnType<typeof vi.fn>;
+let areas: Record<string, Area | null>;
+let monitoring: Record<string, boolean>;
+let statuses: Record<string, ChildStatus>;
+let alertList: Alert[];
+// A test sets this to answer one URL its own way; it returns undefined for the rest.
+let override: ((url: string, init?: RequestInit) => Response | undefined) | undefined;
 
 beforeEach(() => {
   socket.handlers = {};
@@ -33,7 +63,15 @@ beforeEach(() => {
   socket.connect = vi.fn();
   session = false;
   children = [];
+  areas = {};
+  monitoring = {};
+  statuses = {};
+  alertList = [];
+  override = undefined;
+  map.props = null;
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    const own = override?.(url, init);
+    if (own) return own;
     const body = init?.body ? JSON.parse(String(init.body)) : {};
     if (url === "/api/auth/me") return session ? json(200, PARENT) : json(401, { code: "UNAUTHORIZED", message: "x" });
     if (url === "/api/auth/login") {
@@ -63,6 +101,27 @@ beforeEach(() => {
       const child = children.find((c) => c.id === device[1])!;
       child.device_external_id = body.external_id;
       return json(200, child);
+    }
+    const sub = /^\/api\/children\/(\w+)\/(area|monitoring|status|alerts)$/.exec(url);
+    if (sub) {
+      const [, id, what] = sub as unknown as [string, string, string];
+      if (what === "area" && init?.method === "PUT") {
+        areas[id] = body;
+        return json(200, { config_version: 1, area: body });
+      }
+      if (what === "area") return json(200, { config_version: areas[id] ? 1 : 0, area: areas[id] ?? null });
+      if (what === "monitoring" && init?.method === "PUT") monitoring[id] = body.enabled;
+      if (what === "monitoring") return json(200, { enabled: monitoring[id] ?? false });
+      if (what === "status") return json(200, statuses[id] ?? OFF_STATUS);
+      return json(200, alertList.filter((a) => a.child_id === id));
+    }
+    const ack = /^\/api\/alerts\/(\w+)\/ack$/.exec(url);
+    if (ack && init?.method === "POST") {
+      const a = alertList.find((x) => x.id === ack[1]);
+      if (!a) return json(404, { code: "NOT_FOUND", message: "x" });
+      if (a.status === "CANCELLED") return json(409, { code: "CONFLICT", message: "x" });
+      Object.assign(a, { status: "ACKED", acked_at: "2026-12-03T08:00:09.000Z", delivered_at: a.delivered_at ?? "2026-12-03T08:00:09.000Z" });
+      return json(200, a);
     }
     return json(500, { code: "INTERNAL", message: "x" });
   });
@@ -449,5 +508,317 @@ describe("alerts (CM-67)", () => {
     await userEvent.setup().click(screen.getByRole("button", { name: "Đăng xuất" }));
     await screen.findByRole("heading", { name: "Đăng nhập" });
     expect(socket.disconnect).toHaveBeenCalled();
+  });
+});
+
+describe("B6 dashboard", () => {
+  const C1 = { id: "c1", name: "Bé An", device_external_id: "phone-child-a" };
+  const ALERT: Alert = {
+    id: "a1",
+    child_id: "c1",
+    type: "OUT_OF_AREA",
+    status: "PENDING",
+    created_at: "2026-12-03T08:00:00.000Z",
+    delivered_at: null,
+    acked_at: null,
+  };
+  const FRESH: ChildStatus = {
+    monitoring_enabled: true,
+    decision: "INSIDE",
+    decided_at: "2026-12-03T08:00:00.000Z",
+    fix: { lat: 10.7721, lon: 106.6602 },
+    fix_recorded_at: "2026-12-03T08:00:00.000Z",
+    fix_age_s: 3,
+    stale: false,
+    reason: null,
+  };
+  const push = (event: string, ...args: unknown[]) => act(() => socket.handlers[event]!(...args));
+  const requests = (method: string, url: string) => fetchMock.mock.calls.filter(([u, i]) => u === url && (i?.method ?? "GET") === method);
+  const pick = (lat: number, lon: number) => act(() => map.props!.onPick({ lat, lon }));
+  async function openDashboard() {
+    children = [{ ...C1 }];
+    session = true;
+    open("/dashboard");
+    await screen.findByText("Bé An");
+    await waitFor(() => expect(requests("GET", "/api/children/c1/alerts").length).toBeGreaterThan(0));
+    return userEvent.setup();
+  }
+  const badge = () => document.querySelector(".badge")!.textContent;
+
+  describe("CM-21 map and area", () => {
+    it("AC1: a drawn circle is saved and shows again, the same, after a refresh", async () => {
+      const user = await openDashboard();
+      pick(10.77, 106.66);
+      await user.type(screen.getByLabelText("Bán kính (m)"), "200");
+      await user.click(screen.getByRole("button", { name: "Lưu vùng" }));
+      const saved = { kind: "circle", center: { lat: 10.77, lon: 106.66 }, radius_m: 200 };
+      await waitFor(() => expect(map.props!.area).toEqual(saved));
+      expect(JSON.parse(String(requests("PUT", "/api/children/c1/area")[0]![1].body))).toEqual(saved);
+      cleanup();
+      open("/dashboard");
+      await waitFor(() => expect(map.props?.area).toEqual(saved));
+    });
+
+    it("AC1: a quad takes 4 clicks in order; Xoá điểm restarts", async () => {
+      const user = await openDashboard();
+      await user.selectOptions(screen.getByLabelText("Hình dạng vùng"), "quad");
+      pick(9, 9);
+      await user.click(screen.getByRole("button", { name: "Xoá điểm" }));
+      const corners = [
+        { lat: 10.77, lon: 106.66 },
+        { lat: 10.77, lon: 106.67 },
+        { lat: 10.78, lon: 106.67 },
+        { lat: 10.78, lon: 106.66 },
+      ];
+      for (const c of corners) pick(c.lat, c.lon);
+      expect(screen.getByText("Đã chọn 4/4 góc")).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: "Lưu vùng" }));
+      await waitFor(() => expect(map.props!.area).toEqual({ kind: "quad", corners }));
+    });
+
+    it("AC2: a radius of 300 m or more asks first; Huỷ sends nothing, Lưu saves", async () => {
+      const user = await openDashboard();
+      pick(10.77, 106.66);
+      await user.type(screen.getByLabelText("Bán kính (m)"), "450");
+      await user.click(screen.getByRole("button", { name: "Lưu vùng" }));
+      expect(screen.getByRole("alertdialog").textContent).toContain("Bán kính 450 m, lớn hơn 300 m. Vẫn lưu?");
+      await user.click(screen.getByRole("button", { name: "Huỷ" }));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(requests("PUT", "/api/children/c1/area")).toHaveLength(0);
+      await user.click(screen.getByRole("button", { name: "Lưu vùng" }));
+      await user.click(screen.getByRole("button", { name: "Lưu" }));
+      await waitFor(() => expect(requests("PUT", "/api/children/c1/area")).toHaveLength(1));
+    });
+
+    it("AC2: 299 m saves without asking", async () => {
+      const user = await openDashboard();
+      pick(10.77, 106.66);
+      await user.type(screen.getByLabelText("Bán kính (m)"), "299");
+      await user.click(screen.getByRole("button", { name: "Lưu vùng" }));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      await waitFor(() => expect(requests("PUT", "/api/children/c1/area")).toHaveLength(1));
+    });
+
+    it.each([
+      ["9", "Bán kính phải từ 10 đến 5000 m"],
+      ["5001", "Bán kính phải từ 10 đến 5000 m"],
+    ])("D6-9: radius %s gives a Vietnamese error and sends nothing", async (r, message) => {
+      const user = await openDashboard();
+      pick(10.77, 106.66);
+      await user.type(screen.getByLabelText("Bán kính (m)"), r);
+      await user.click(screen.getByRole("button", { name: "Lưu vùng" }));
+      expect(screen.getByRole("alert").textContent).toBe(message);
+      expect(requests("PUT", "/api/children/c1/area")).toHaveLength(0);
+    });
+
+    it("D6-9: a quad with fewer than 4 corners sends nothing", async () => {
+      const user = await openDashboard();
+      await user.selectOptions(screen.getByLabelText("Hình dạng vùng"), "quad");
+      pick(1, 1);
+      await user.click(screen.getByRole("button", { name: "Lưu vùng" }));
+      expect(screen.getByRole("alert").textContent).toBe("Bấm đủ 4 góc trên bản đồ");
+      expect(requests("PUT", "/api/children/c1/area")).toHaveLength(0);
+    });
+
+    it.each([
+      [{ code: "VALIDATION", message: "corners: the quad edges must not cross or touch", details: { field: "corners", reason: "QUAD_SELF_CROSSING" } }, "Các cạnh của tứ giác không được cắt nhau"],
+      [{ code: "VALIDATION", message: "Unexpected token" }, "Vùng không hợp lệ, hãy vẽ lại"],
+    ])("D6-9: a server 400 maps to Vietnamese and hides the server text", async (reply, message) => {
+      override = (url, init) => (url === "/api/children/c1/area" && init?.method === "PUT" ? json(400, reply) : undefined);
+      const user = await openDashboard();
+      pick(10.77, 106.66);
+      await user.type(screen.getByLabelText("Bán kính (m)"), "100");
+      await user.click(screen.getByRole("button", { name: "Lưu vùng" }));
+      expect((await screen.findByRole("alert")).textContent).toBe(message);
+      expect(document.body.textContent).not.toContain(reply.message);
+    });
+
+    it("AC3: the label follows the toggle and monitoring:changed", async () => {
+      const user = await openDashboard();
+      expect(await screen.findByText("ĐANG TẮT")).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: "Bật giám sát cho Bé An" }));
+      expect(await screen.findByText("ĐANG BẬT")).toBeTruthy();
+      expect(JSON.parse(String(requests("PUT", "/api/children/c1/monitoring")[0]![1].body))).toEqual({ enabled: true });
+      monitoring.c1 = false;
+      push("monitoring:changed", { child_id: "c1", enabled: false });
+      expect(screen.getByText("ĐANG TẮT")).toBeTruthy();
+    });
+
+    it("AC3: saving an area while off prompts to turn monitoring on, and its button does", async () => {
+      const user = await openDashboard();
+      await screen.findByText("ĐANG TẮT");
+      pick(10.77, 106.66);
+      await user.type(screen.getByLabelText("Bán kính (m)"), "100");
+      await user.click(screen.getByRole("button", { name: "Lưu vùng" }));
+      expect(await screen.findByText("Giám sát đang tắt. Bật giám sát?")).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: "Bật giám sát" }));
+      expect(await screen.findByText("ĐANG BẬT")).toBeTruthy();
+      expect(screen.queryByText("Giám sát đang tắt. Bật giám sát?")).toBeNull();
+    });
+
+    it("AC3: saving while on gives no prompt", async () => {
+      monitoring.c1 = true;
+      const user = await openDashboard();
+      await screen.findByText("ĐANG BẬT");
+      pick(10.77, 106.66);
+      await user.type(screen.getByLabelText("Bán kính (m)"), "100");
+      await user.click(screen.getByRole("button", { name: "Lưu vùng" }));
+      await waitFor(() => expect(map.props!.area).toBeTruthy());
+      expect(screen.queryByText("Giám sát đang tắt. Bật giám sát?")).toBeNull();
+    });
+  });
+
+  describe("CM-36 realtime status", () => {
+    afterEach(() => vi.useRealTimers());
+
+    it("AC4: badge and 'cập nhật N giây trước' that counts up; a push replaces it", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      statuses.c1 = FRESH;
+      await openDashboard();
+      await waitFor(() => expect(badge()).toBe("Trong vùng (INSIDE)"));
+      expect(document.body.textContent).toContain("cập nhật 3 giây trước");
+      act(() => void vi.advanceTimersByTime(2000));
+      expect(document.body.textContent).toContain("cập nhật 5 giây trước");
+      push("child:status", { ...FRESH, decision: "OUTSIDE", fix_age_s: 1, child_id: "c1" });
+      expect(badge()).toBe("Ngoài vùng (OUTSIDE)");
+      expect(document.body.textContent).toContain("cập nhật 1 giây trước");
+    });
+
+    it("AC5/SAF-1: with no new push the fix ages past 60 s: UNKNOWN, 'Vị trí cũ', dimmed marker", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      statuses.c1 = { ...FRESH, fix_age_s: 58 };
+      await openDashboard();
+      await waitFor(() => expect(badge()).toBe("Trong vùng (INSIDE)"));
+      expect(map.props!.stale).toBe(false);
+      act(() => void vi.advanceTimersByTime(3000));
+      expect(badge()).toBe("Không xác định (UNKNOWN)");
+      expect(screen.getByText("Vị trí cũ")).toBeTruthy();
+      expect(map.props!.stale).toBe(true);
+      expect(map.props!.fix).toEqual(FRESH.fix);
+    });
+
+    it("UNKNOWN before any status and for a decision-less status", async () => {
+      await openDashboard();
+      expect(badge()).toBe("Không xác định (UNKNOWN)");
+      expect(document.body.textContent).not.toContain("cập nhật");
+    });
+
+    it("AC6: GPS_UNAVAILABLE shows 'Giám sát tạm gián đoạn' until a good status comes", async () => {
+      statuses.c1 = { ...FRESH, decision: "UNKNOWN", reason: "GPS_UNAVAILABLE" };
+      await openDashboard();
+      expect((await screen.findByRole("alert")).textContent).toBe("Giám sát tạm gián đoạn");
+      expect(badge()).toBe("Không xác định (UNKNOWN)");
+      push("child:status", { ...FRESH, child_id: "c1" });
+      expect(screen.queryByText("Giám sát tạm gián đoạn")).toBeNull();
+    });
+
+    it("D6-1: every socket connect reloads the status and the alerts", async () => {
+      await openDashboard();
+      const before = requests("GET", "/api/children/c1/status").length;
+      push("connect");
+      await waitFor(() => expect(requests("GET", "/api/children/c1/status").length).toBe(before + 1));
+      expect(requests("GET", "/api/children/c1/alerts").length).toBe(before + 1);
+    });
+  });
+
+  describe("CM-37 alert banner", () => {
+    it("AC7: an open alert loaded over REST shows after a refresh; only 'Tôi đã biết' hides it", async () => {
+      alertList = [{ ...ALERT }];
+      const user = await openDashboard();
+      const banner = await screen.findByRole("list", { name: "Cảnh báo" });
+      expect(banner.textContent).toContain("Ra khỏi vùng an toàn");
+      expect(banner.querySelectorAll("button")).toHaveLength(1);
+      await user.keyboard("{Escape}");
+      await user.click(document.body);
+      expect(screen.getByRole("list", { name: "Cảnh báo" })).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: "Tôi đã biết" }));
+      await waitFor(() => expect(screen.queryByRole("list", { name: "Cảnh báo" })).toBeNull());
+      expect(requests("POST", "/api/alerts/a1/ack")).toHaveLength(1);
+    });
+
+    it("AC7: an ack in another tab hides the banner; a late alert:new does not bring it back", async () => {
+      await openDashboard();
+      push("alert:new", ALERT, () => {});
+      expect(screen.getByRole("list", { name: "Cảnh báo" })).toBeTruthy();
+      push("alert:updated", { ...ALERT, status: "ACKED", delivered_at: "2026-12-03T08:00:01.000Z", acked_at: "2026-12-03T08:00:05.000Z" });
+      expect(screen.queryByRole("list", { name: "Cảnh báo" })).toBeNull();
+      push("alert:new", ALERT, () => {});
+      expect(screen.queryByRole("list", { name: "Cảnh báo" })).toBeNull();
+    });
+
+    it("a CANCELLED alert leaves the banner; an ack answered 409 does too", async () => {
+      alertList = [{ ...ALERT }];
+      const user = await openDashboard();
+      await screen.findByRole("list", { name: "Cảnh báo" });
+      alertList[0]!.status = "CANCELLED";
+      await user.click(screen.getByRole("button", { name: "Tôi đã biết" }));
+      await waitFor(() => expect(screen.queryByRole("list", { name: "Cảnh báo" })).toBeNull());
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("AC8: 'Bật âm thanh' unlocks a beep every 5 s while an alert is open, none after the ack", async () => {
+      const beeps: number[] = [];
+      class FakeAudio {
+        currentTime = 0;
+        destination = {};
+        resume = vi.fn(async () => {});
+        close = vi.fn(async () => {});
+        createOscillator() {
+          beeps.push(Date.now());
+          return { frequency: { value: 0 }, connect: (n: unknown) => n, start() {}, stop() {} };
+        }
+        createGain() {
+          return { gain: { value: 0 }, connect: (n: unknown) => n };
+        }
+      }
+      vi.stubGlobal("AudioContext", FakeAudio);
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        alertList = [{ ...ALERT }];
+        const user = await openDashboard();
+        await screen.findByRole("list", { name: "Cảnh báo" });
+        expect(beeps).toHaveLength(0);
+        await user.click(screen.getByRole("button", { name: "Bật âm thanh" }));
+        expect(screen.queryByRole("button", { name: "Bật âm thanh" })).toBeNull();
+        expect(beeps).toHaveLength(1);
+        act(() => void vi.advanceTimersByTime(10_000));
+        expect(beeps).toHaveLength(3);
+        expect(beeps[2]! - beeps[1]!).toBeGreaterThanOrEqual(5000);
+        await user.click(screen.getByRole("button", { name: "Tôi đã biết" }));
+        await waitFor(() => expect(screen.queryByRole("list", { name: "Cảnh báo" })).toBeNull());
+        const count = beeps.length;
+        act(() => void vi.advanceTimersByTime(15_000));
+        expect(beeps).toHaveLength(count);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe("CM-68 alert history", () => {
+    it("AC9: newest first with created/delivered/acked times or a dash; CANCELLED is dimmed", async () => {
+      alertList = [
+        { ...ALERT, id: "a1", status: "ACKED", delivered_at: "2026-12-03T08:00:01.000Z", acked_at: "2026-12-03T08:00:05.000Z" },
+        { ...ALERT, id: "a2", type: "SIGNAL_LOST", status: "CANCELLED", created_at: "2026-12-03T09:00:00.000Z" },
+      ];
+      await openDashboard();
+      const list = await screen.findByRole("list", { name: "Lịch sử cảnh báo của Bé An" });
+      const rows = [...list.querySelectorAll("li")];
+      expect(rows.map((r) => r.textContent?.split(" ")[0])).toEqual(["Mất", "Ra"]);
+      expect(rows[0]!.className).toBe("dimmed");
+      expect(rows[0]!.textContent).toContain("Nhận — · Xác nhận —");
+      expect(rows[1]!.className).toBe("");
+      expect(rows[1]!.textContent).toMatch(/Tạo \d\d\/12 \d\d:00:00 · Nhận \d\d\/12 \d\d:00:01 · Xác nhận \d\d\/12 \d\d:00:05/);
+      push("alert:updated", { ...alertList[1]!, status: "ACKED" });
+      expect(screen.getByRole("list", { name: "Lịch sử cảnh báo của Bé An" }).querySelector("li")!.className).toBe("dimmed");
+    });
+  });
+
+  it("D6-13: every request carries a 5 s timeout signal", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    await openDashboard();
+    expect(timeout).toHaveBeenCalledWith(5000);
+    expect(fetchMock.mock.calls.every(([, i]) => i?.signal instanceof AbortSignal)).toBe(true);
+    timeout.mockRestore();
   });
 });
