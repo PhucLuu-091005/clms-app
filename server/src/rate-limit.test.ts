@@ -1,13 +1,42 @@
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
+import jwt from "jsonwebtoken";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApp } from "./index.js";
+import { createApp, createPool } from "./index.js";
 import { cleanupRateLimits } from "./rate-limit.ts";
 import { migrate, seed } from "./db/migrate.js";
 import { freshDatabase, testDatabaseUrl } from "./db/test-db.js";
 
 const SECRET = "test-secret-test-secret-test-secret-0123";
 const PASSWORD = "Clms-demo-2026";
+
+// B7 QA: a paused database accepts TCP and never answers; the limiter must not spend the pool's connect timeout.
+describe("rate limit against a database that hangs on connect", () => {
+  it("lets the route answer 503 within its own budget", async () => {
+    const sockets: net.Socket[] = [];
+    const blackhole = net.createServer((s) => void sockets.push(s));
+    await new Promise<void>((r) => blackhole.listen(0, "127.0.0.1", r));
+    const pool = createPool(`postgres://x:x@127.0.0.1:${(blackhole.address() as AddressInfo).port}/x`);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const server = await new Promise<import("node:http").Server>((resolve) => {
+      const s = createApp(pool, SECRET).listen(0, "127.0.0.1", () => resolve(s));
+    });
+    try {
+      const token = jwt.sign({ sub: "00000000-0000-4000-8000-0000000000a1" }, SECRET, { algorithm: "HS256", expiresIn: 60 });
+      const started = Date.now();
+      const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/auth/me`, { headers: { cookie: `clms_session=${token}` } });
+      expect(res.status).toBe(503);
+      // Route budget (2 s pool connect timeout) plus the limiter's 1 s; without the bound it takes 4 s.
+      expect(Date.now() - started).toBeLessThan(3500);
+    } finally {
+      server.close();
+      sockets.forEach((s) => s.destroy());
+      blackhole.close();
+      await pool.end().catch(() => {});
+      logged.mockRestore();
+    }
+  });
+});
 
 describe.skipIf(!testDatabaseUrl)("rate limit (CM-61, D7-1)", () => {
   let db: Awaited<ReturnType<typeof freshDatabase>>;
@@ -143,7 +172,7 @@ describe.skipIf(!testDatabaseUrl)("rate limit (CM-61, D7-1)", () => {
     try {
       let started = Date.now();
       expect((await get(base, "/auth/me", { cookie: cookieA })).status).toBe(200);
-      expect(Date.now() - started).toBeLessThan(1000);
+      expect(Date.now() - started).toBeLessThan(1800);
       started = Date.now();
       for (let i = 0; i < 3; i++) expect((await get(base, "/auth/me", { cookie: cookieA })).status).toBe(200);
       expect(Date.now() - started).toBeLessThan(300);

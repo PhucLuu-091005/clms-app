@@ -12,6 +12,9 @@ export function createRealtime(pool: pg.Pool, secret: string, origins: string[] 
     serveClient: false,
     // Websocket only: a polling session would need sticky routing to one of the two servers (D7-8).
     transports: ["websocket"],
+    // A client notices a hung server after pingInterval + pingTimeout (4 s) and reconnects through nginx (CM-69 AC3).
+    pingInterval: 2000,
+    pingTimeout: 2000,
     cors: { origin: origins, credentials: true },
     // Refused before engine.io allocates a sid. A browser always sends Origin on a websocket; a missing one is not a browser.
     allowRequest: (req, callback) => {
