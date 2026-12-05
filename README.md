@@ -12,9 +12,9 @@ Monorepo of the CLMS web app. Node >= 22.18 and Python 3 are required.
 | `checkers/a` | TypeScript | Independent checker A, port 3301, `node checkers/a/src/server.ts` |
 | `checkers/b` | Python | Independent checker B, port 3302, `uvicorn checker_b_app:app --port 3302` from `checkers/b` |
 | `checkers/c` | TypeScript | Independent checker C, port 3303, `node checkers/c/src/server.ts` |
-| `gps-adapter` | TypeScript | Reads GPS data and feeds the server |
+| `gps-adapter` | TypeScript | Reads GPS data for the workers |
 | `gps-cloud` | TypeScript | Replays the recorded GPS files in `data/exports` over HTTP, with fault modes for tests |
-| `watchdog` | Python | Watches the system heartbeat |
+| `watchdog` | Python | Restarts hung containers and raises `MONITORING_FAULT` when monitoring stops |
 | `shared` | TypeScript | Code shared by `client`, `server` and `worker` |
 | `scripts` | Node | Repository tooling, including the isolation check |
 
@@ -67,6 +67,17 @@ Two workers (`worker-1`, `worker-2`), two GPS adapters (`gps-adapter-1`, `gps-ad
 - A worker monitors a child only while it holds that child's lease (15 s). The holder renews the lease every cycle (5 s). Every 1 s, each worker takes a lease that is free or expired and decides for that child at once. When a worker stops, the other worker takes its children within about 16 s. The lease token stops a late write of the old worker, so one episode gives one alert.
 - `GPS_ADAPTER_URLS` lists the adapters. A worker stays on the last adapter that answered. On a network error, an error status or no answer within 700 ms, it asks the next adapter in the same cycle.
 - Each notifier locks the alerts that it sends, so two notifiers never send one alert in the same round.
+
+The `watchdog` container checks every 2 s:
+
+| Check | Action |
+| --- | --- |
+| `/health` of `worker-*`, `notifier-*`, `gps-adapter-*`, `checker-a/b/c` gives no healthy answer for more than 15 s | Restart that container. A paused container is unpaused first. |
+| A child with monitoring on has no decision for more than 15 s | `MONITORING_FAULT` with reason `NO_DECISION` |
+| `gps-cloud` has a fix newer than 15 s, but the newest stored fix of the child is older than 60 s | `MONITORING_FAULT` with reason `GPS_PATH`, and restart both adapters |
+| An alert stays `PENDING` for more than 30 s | Log a delivery fault and restart both notifiers, once per alert |
+
+The watchdog restarts a container at most once per 30 s, and only a container with the label `clms.watchdog=restart` in its own compose project. It sends the fault to `notifier-1`, else `notifier-2`, with `INTERNAL_TOKEN`. It publishes no port. It reads the Docker socket, which gives full control of Docker on the host: use it on a demo machine only.
 
 ## Database cluster
 
