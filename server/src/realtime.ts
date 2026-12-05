@@ -39,20 +39,31 @@ export function createRealtime(pool: pg.Pool, secret: string, origins: string[] 
   const emitLocal = <E extends keyof ServerToClientEvents>(childId: string, event: E, ...args: Parameters<ServerToClientEvents[E]>): void => {
     io.to(childRoom(childId)).emit(event, ...args);
   };
+  const joinLocal = (parentId: string, childId: string): void => io.in(parentRoom(parentId)).socketsJoin(childRoom(childId));
+  // D7-9: every server LISTENs on 'realtime' (alert-push.ts) and acts on its own sockets, so a request on one server
+  // reaches the sockets of the other. Never rejects: the change is committed, and a client reloads on reconnect.
+  const notify = async (message: object): Promise<void> => {
+    try {
+      await pool.query("SELECT pg_notify('realtime', $1)", [JSON.stringify(message)]);
+    } catch (err) {
+      console.error("realtime notify:", (err as Error).message);
+    }
+  };
   return {
     io,
     emitLocal,
-    // D7-9: every server LISTENs on 'realtime' (alert-push.ts) and emits to its own sockets, so a request on one server
-    // reaches the sockets of the other. Never rejects: the change is committed, and a client reloads on reconnect.
-    async emitToChild<E extends keyof ServerToClientEvents>(childId: string, event: E, ...args: Parameters<ServerToClientEvents[E]>): Promise<void> {
-      try {
-        await pool.query("SELECT pg_notify('realtime', $1)", [JSON.stringify({ childId, event, args })]);
-      } catch (err) {
-        console.error("realtime notify:", (err as Error).message);
-      }
+    emitToChild<E extends keyof ServerToClientEvents>(childId: string, event: E, ...args: Parameters<ServerToClientEvents[E]>): Promise<void> {
+      return notify({ childId, event, args });
     },
-    joinChild(parentId: string, childId: string): void {
-      io.in(parentRoom(parentId)).socketsJoin(childRoom(childId));
+    // Local first, so this server's sockets do not depend on the LISTEN connection; a second join is a no-op.
+    async joinChild(parentId: string, childId: string): Promise<void> {
+      joinLocal(parentId, childId);
+      await notify({ join: { parentId, childId } });
+    },
+    receive(payload: string): void {
+      const message = JSON.parse(payload);
+      if (message.join) return joinLocal(message.join.parentId, message.join.childId);
+      emitLocal(message.childId, message.event, ...(message.args as [never]));
     },
   };
 }

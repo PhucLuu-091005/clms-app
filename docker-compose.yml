@@ -21,7 +21,6 @@ x-api: &api
 
 # The nginx entry points (CM-69). Each serves the page and spreads /api/ and /socket.io/ over both servers.
 x-lb: &lb
-  image: clms-lb
   build:
     context: .
     dockerfile: client/Dockerfile

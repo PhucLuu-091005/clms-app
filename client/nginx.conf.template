@@ -26,8 +26,9 @@ server {
   access_log /var/log/nginx/access.log upstream;
 
   # A dead server costs one 2 s connect timeout, then the other server answers.
-  # nginx does not resend a POST or PUT that it already sent to a server.
-  proxy_next_upstream error timeout http_502 http_503 http_504;
+  # Not http_503: with max_fails=1 the API's own 503 (DEGRADED) would mark both servers down (B7-R2).
+  # nginx does not resend a POST; a PUT may be resent, and the PUT routes are idempotent.
+  proxy_next_upstream error timeout;
   proxy_connect_timeout 2s;
 
   location /api/ {
@@ -48,7 +49,8 @@ server {
 
   location / {
     # Leaflet sets inline styles; after a failover the page calls the other entry point (D7-6).
-    add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: https://*.basemaps.cartocdn.com; style-src 'self' 'unsafe-inline'; connect-src 'self' https://localhost:${LB1_HTTPS_PORT} https://localhost:${LB2_HTTPS_PORT} wss://localhost:${LB1_HTTPS_PORT} wss://localhost:${LB2_HTTPS_PORT}; frame-ancestors 'none'" always;
+    add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: https://*.basemaps.cartocdn.com; style-src 'self' 'unsafe-inline'; connect-src 'self' https://localhost:${LB1_HTTPS_PORT} https://localhost:${LB2_HTTPS_PORT} wss://localhost:${LB1_HTTPS_PORT} wss://localhost:${LB2_HTTPS_PORT}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" always;
+    add_header X-Content-Type-Options nosniff always;
     try_files $uri /index.html;
   }
 }

@@ -111,14 +111,46 @@ describe.skipIf(!testDatabaseUrl)("rate limit (CM-61, D7-1)", () => {
     expect((await pool.query("SELECT key FROM rate_limits ORDER BY key")).rows.map((r) => r.key)).toEqual(["ip:now", "ip:recent"]);
   });
 
+  // Each case uses its own app: after an error the limiter skips the database for a while.
+  async function freshApp() {
+    const s = await new Promise<import("node:http").Server>((resolve) => {
+      const srv = createApp(pool, SECRET).listen(0, "127.0.0.1", () => resolve(srv));
+    });
+    servers.push(s);
+    return `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
+  }
+
   it("a database error in the limiter lets the request pass and is logged", async () => {
+    const base = await freshApp();
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     await pool.query("ALTER TABLE rate_limits RENAME TO rate_limits_off");
     try {
-      expect((await get(one, "/auth/me", { cookie: cookieA })).status).toBe(200);
+      expect((await get(base, "/auth/me", { cookie: cookieA })).status).toBe(200);
       expect(logged).toHaveBeenCalledWith("rate limit:", expect.stringContaining("rate_limits"));
     } finally {
       await pool.query("ALTER TABLE rate_limits_off RENAME TO rate_limits");
+      logged.mockRestore();
+    }
+  });
+
+  // B7-R3: a hung database must not eat the client's 5 s budget before the route answers.
+  it("a hung limiter query gives up after a short timeout, then the limiter skips the database for a while", async () => {
+    const base = await freshApp();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const locker = new pg.Client({ connectionString: db.url });
+    await locker.connect();
+    await locker.query("BEGIN; LOCK TABLE rate_limits IN ACCESS EXCLUSIVE MODE");
+    try {
+      let started = Date.now();
+      expect((await get(base, "/auth/me", { cookie: cookieA })).status).toBe(200);
+      expect(Date.now() - started).toBeLessThan(1000);
+      started = Date.now();
+      for (let i = 0; i < 3; i++) expect((await get(base, "/auth/me", { cookie: cookieA })).status).toBe(200);
+      expect(Date.now() - started).toBeLessThan(300);
+      expect(logged.mock.calls.filter((c) => c[0] === "rate limit:")).toHaveLength(1);
+    } finally {
+      await locker.query("ROLLBACK");
+      await locker.end();
       logged.mockRestore();
     }
   });
