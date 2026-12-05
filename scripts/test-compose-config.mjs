@@ -24,7 +24,7 @@ test("compose reads each secret from .env and holds no literal value", () => {
 
 test(".env.example defines every required variable", () => {
   const example = read(".env.example");
-  for (const name of ["POSTGRES_PASSWORD", "JWT_SECRET", "INTERNAL_TOKEN", "CLIENT_PORT"]) {
+  for (const name of ["POSTGRES_PASSWORD", "JWT_SECRET", "INTERNAL_TOKEN", "LB1_HTTP_PORT", "LB1_HTTPS_PORT", "LB2_HTTP_PORT", "LB2_HTTPS_PORT"]) {
     assert.match(example, new RegExp(`^${name}=`, "m"));
   }
 });
@@ -61,4 +61,59 @@ test("the worker waits for healthy checkers", () => {
   for (const name of ["checker-a", "checker-b", "checker-c"]) {
     assert.match(service, new RegExp(`${name}: \\{ condition: service_healthy \\}`), name);
   }
+});
+
+const service = (name) => read("docker-compose.yml").split(new RegExp(`^  ${name}:\\n`, "m"))[1]?.split(/\n\n/)[0];
+
+// CM-69 FT-1/AR-1: two API servers behind two entry points; one of each may die.
+test("two API servers and two entry points replace server and client", () => {
+  assert.equal(service("server"), undefined);
+  assert.equal(service("client"), undefined);
+  const compose = read("docker-compose.yml");
+  const block = (anchor) => compose.split(new RegExp(`^x-${anchor}: &${anchor}\\n`, "m"))[1].split(/\n\n/)[0];
+  for (const [name, anchor] of [["server-1", "api"], ["server-2", "api"], ["lb-1", "lb"], ["lb-2", "lb"]]) {
+    assert.match(service(name) ?? "", new RegExp(`<<: \\*${anchor}`), name);
+    assert.match(block(anchor), /healthcheck:/, anchor);
+  }
+  assert.match(service("lb-1"), /"\$\{LB1_HTTP_PORT:-18080\}:80", "\$\{LB1_HTTPS_PORT:-18443\}:443"/);
+  assert.match(service("lb-2"), /"\$\{LB2_HTTP_PORT:-18081\}:80", "\$\{LB2_HTTPS_PORT:-18444\}:443"/);
+  assert.doesNotMatch(read("docker-compose.yml"), /CLIENT_PORT/);
+});
+
+test("each entry point redirects HTTP to HTTPS and spreads /api/ and /socket.io/ over both servers", () => {
+  const conf = read("client/nginx.conf.template");
+  assert.match(conf, /listen 80;[\s\S]*return 301 https:\/\/\$host:\$\{HTTPS_PORT\}\$request_uri;/);
+  assert.match(conf, /listen 443 ssl;/);
+  assert.match(conf, /server server-1:3000 resolve/);
+  assert.match(conf, /server server-2:3000 resolve/);
+  // B7-R2: the API's own 503 (DEGRADED) must not mark a server down.
+  assert.match(conf, /proxy_next_upstream error timeout;/);
+  assert.match(conf, /proxy_connect_timeout 2s;/);
+  // B7 QA: a paused server costs one read timeout that still fits the client's 5 s, and above the API's own 503 time.
+  const api = conf.split("location /api/ {")[1].split("}")[0];
+  assert.match(api, /proxy_read_timeout 4s;/);
+  // B7 QA: a DNS update of the `resolve` upstream during a failed connect stops nginx from trying the next server.
+  assert.match(api, /error_page 502 504 = @api_retry;/);
+  const retry = conf.split("location @api_retry {")[1].split(/\n  }/)[0];
+  assert.match(retry, /if \(\$request_method = POST\) \{\s*return 504;\s*\}/);
+  assert.match(retry, /proxy_pass http:\/\/api;/);
+  assert.match(retry, /proxy_read_timeout 4s;/);
+  // Above the Socket.IO ping interval (2 s), so only a hung server is cut.
+  assert.match(conf.split("location /socket.io/ {")[1].split("}")[0], /proxy_read_timeout 3s;/);
+  // Overwrite, not append: the server trusts one hop, so a client-sent value must not reach req.ip.
+  assert.equal(conf.match(/proxy_set_header X-Forwarded-For \$remote_addr;/g)?.length, 3);
+  assert.doesNotMatch(conf, /\$proxy_add_x_forwarded_for/);
+});
+
+test("the page answers carry the CSP with base-uri and form-action, and nosniff", () => {
+  const conf = read("client/nginx.conf.template");
+  assert.match(conf, /Content-Security-Policy "[^"]*; base-uri 'none'; form-action 'self'"/);
+  assert.match(conf, /img-src 'self' data: https:\/\/\*\.tile\.openstreetmap\.fr;/);
+  assert.doesNotMatch(conf, /carto/i);
+  assert.match(conf, /add_header X-Content-Type-Options nosniff always;/);
+});
+
+// B7-R9: the build bakes the stack's own ports into the page, so a shared tag would mix stacks.
+test("the lb image has no global tag", () => {
+  assert.doesNotMatch(read("docker-compose.yml"), /image: clms-lb/);
 });

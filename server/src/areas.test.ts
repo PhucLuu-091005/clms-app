@@ -3,7 +3,7 @@ import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "./index.js";
 import { migrate, seed } from "./db/migrate.js";
-import { freshDatabase, testDatabaseUrl } from "./db/test-db.js";
+import { freshDatabase, NO_LIMITS, testDatabaseUrl } from "./db/test-db.js";
 import { R } from "./geometry.js";
 
 const SECRET = "test-secret-test-secret-test-secret-0123";
@@ -35,7 +35,7 @@ describe.skipIf(!testDatabaseUrl)("area API", () => {
     // pool.end() resolves before every socket closes, so DROP DATABASE WITH (FORCE) can still hit a closing client.
     pool.on("error", () => {});
     server = await new Promise((resolve) => {
-      const s = createApp(pool, SECRET).listen(0, "127.0.0.1", () => resolve(s));
+      const s = createApp(pool, SECRET, undefined, { limits: NO_LIMITS }).listen(0, "127.0.0.1", () => resolve(s));
     });
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     cookieA = await login("parent.a@clms.test");
@@ -250,7 +250,7 @@ describe.skipIf(!testDatabaseUrl)("area API", () => {
       },
     } as unknown as pg.Pool;
     const s = await new Promise<import("node:http").Server>((resolve) => {
-      const srv = createApp(dropsOnInsert, SECRET).listen(0, "127.0.0.1", () => resolve(srv));
+      const srv = createApp(dropsOnInsert, SECRET, undefined, { limits: NO_LIMITS }).listen(0, "127.0.0.1", () => resolve(srv));
     });
     const res = await fetch(`http://127.0.0.1:${(s.address() as AddressInfo).port}/children/${child}/area`, {
       method: "PUT",

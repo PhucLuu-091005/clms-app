@@ -10,6 +10,7 @@ import { freshDatabase, testDatabaseUrl } from "./db/test-db.js";
 
 const SECRET = "test-secret-test-secret-test-secret-0123";
 const PASSWORD = "Clms-demo-2026";
+const ORIGIN = "https://localhost:18443";
 
 describe.skipIf(!testDatabaseUrl)("AC2: Socket.IO rooms follow ownership", () => {
   let db: Awaited<ReturnType<typeof freshDatabase>>;
@@ -27,7 +28,7 @@ describe.skipIf(!testDatabaseUrl)("AC2: Socket.IO rooms follow ownership", () =>
     await migrate(db.client);
     await seed(db.client);
     pool = new pg.Pool({ connectionString: db.url });
-    realtime = createRealtime(pool, SECRET);
+    realtime = createRealtime(pool, SECRET, [ORIGIN]);
     server = await new Promise((resolve) => {
       const s = createApp(pool, SECRET, realtime).listen(0, "127.0.0.1", () => resolve(s));
     });
@@ -52,8 +53,9 @@ describe.skipIf(!testDatabaseUrl)("AC2: Socket.IO rooms follow ownership", () =>
     });
     return res.headers.get("set-cookie")!.split(";")[0]!;
   }
-  function open(cookie?: string): Promise<Socket> {
-    const socket = connect(base, { extraHeaders: cookie ? { cookie } : {}, transports: ["websocket"], reconnection: false });
+  function open(cookie?: string, origin?: string): Promise<Socket> {
+    const extraHeaders = { ...(cookie ? { cookie } : {}), ...(origin ? { origin } : {}) };
+    const socket = connect(base, { extraHeaders, transports: ["websocket"], reconnection: false });
     sockets.push(socket);
     return new Promise((resolve, reject) => {
       socket.on("connect", () => resolve(socket));
@@ -72,15 +74,26 @@ describe.skipIf(!testDatabaseUrl)("AC2: Socket.IO rooms follow ownership", () =>
     const b = await open(cookieB);
     const gotA = received(a, "child:status");
     const gotB = received(b, "child:status");
-    realtime.emitToChild(childB, "child:status", { child_id: childB } as never);
+    realtime.emitLocal(childB, "child:status", { child_id: childB } as never);
     await settle();
     expect(gotB).toEqual([{ child_id: childB }]);
     expect(gotA).toEqual([]);
   });
 
-  it("refuses a socket without a cookie or with a forged cookie", async () => {
-    await expect(open()).rejects.toThrow("UNAUTHORIZED");
-    await expect(open("clms_session=forged.token.value")).rejects.toThrow("UNAUTHORIZED");
+  // D7-8: allowRequest refuses the handshake before engine.io allocates a session id.
+  it("refuses a socket without a cookie, with a forged cookie or from an unlisted origin, before a sid exists", async () => {
+    const before = realtime.io.engine.clientsCount;
+    await expect(open()).rejects.toThrow();
+    await expect(open("clms_session=forged.token.value")).rejects.toThrow();
+    await expect(open(cookieA, "https://evil.example")).rejects.toThrow();
+    expect(realtime.io.engine.clientsCount).toBe(before);
+    const a = await open(cookieA, ORIGIN);
+    expect(a.connected).toBe(true);
+  });
+
+  it("refuses the polling transport", async () => {
+    const res = await fetch(`${base}/socket.io/?EIO=4&transport=polling`, { headers: { cookie: cookieA } });
+    expect(res.status).toBe(400);
   });
 
   it("lets a client emit nothing that joins a room", async () => {
@@ -89,7 +102,7 @@ describe.skipIf(!testDatabaseUrl)("AC2: Socket.IO rooms follow ownership", () =>
     a.emit("join", `child:${childB}`);
     a.emit("subscribe", childB);
     await settle();
-    realtime.emitToChild(childB, "child:status", { child_id: childB } as never);
+    realtime.emitLocal(childB, "child:status", { child_id: childB } as never);
     await settle();
     expect(gotA).toEqual([]);
   });
@@ -103,7 +116,7 @@ describe.skipIf(!testDatabaseUrl)("AC2: Socket.IO rooms follow ownership", () =>
       body: JSON.stringify({ name: "Late" }),
     });
     const { id } = (await res.json()) as { id: string };
-    realtime.emitToChild(id, "child:status", { child_id: id } as never);
+    realtime.emitLocal(id, "child:status", { child_id: id } as never);
     await settle();
     expect(got).toEqual([{ child_id: id }]);
   });

@@ -18,7 +18,7 @@ describe.skipIf(!testDatabaseUrl)("monitoring API", () => {
   let cookieA: string;
   let cookieB: string;
   const realtime = createRealtime(null as unknown as pg.Pool, SECRET);
-  const emitted = vi.spyOn(realtime, "emitToChild");
+  const emitted = vi.spyOn(realtime, "emitToChild").mockResolvedValue();
 
   async function listen(p: pg.Pool) {
     const s = await new Promise<import("node:http").Server>((resolve) => {

@@ -1,0 +1,74 @@
+# The official image runs envsubst on this file at start: ${HTTPS_PORT}, ${LB1_HTTPS_PORT}, ${LB2_HTTPS_PORT} come from compose.
+
+# Docker DNS. With `resolve`, nginx follows a restarted server to its new IP instead of answering 502 until it restarts.
+resolver 127.0.0.11 valid=5s ipv6=off;
+
+# The upstream address shows which server answered (FT-1 check).
+log_format upstream '$remote_addr "$request" $status upstream=$upstream_addr $upstream_response_time';
+
+upstream api {
+  zone api 64k;
+  server server-1:3000 resolve max_fails=1 fail_timeout=5s;
+  server server-2:3000 resolve max_fails=1 fail_timeout=5s;
+}
+
+server {
+  listen 80;
+  return 301 https://$host:${HTTPS_PORT}$request_uri;
+}
+
+server {
+  listen 443 ssl;
+  # Demo-only self-signed certificate for localhost, made at image build (client/Dockerfile).
+  ssl_certificate /etc/nginx/certs/clms.crt;
+  ssl_certificate_key /etc/nginx/certs/clms.key;
+  root /usr/share/nginx/html;
+  access_log /var/log/nginx/access.log upstream;
+
+  # A dead server costs one 2 s connect timeout, then the other server answers.
+  # Not http_503: with max_fails=1 the API's own 503 (DEGRADED) would mark both servers down (B7-R2).
+  # nginx does not resend a POST; a PUT may be resent, and the PUT routes are idempotent.
+  proxy_next_upstream error timeout;
+  proxy_connect_timeout 2s;
+
+  # 4 s: above the API's own 503 DEGRADED time (at most about 3 s), and a paused server plus the retry still fit
+  # the client's 5 s timeout.
+  location /api/ {
+    rewrite ^/api/(.*)$ /$1 break;
+    proxy_pass http://api;
+    proxy_read_timeout 4s;
+    # Overwrite, not append: the server trusts one hop, so a client-sent value must not reach req.ip.
+    proxy_set_header X-Forwarded-For $remote_addr;
+    # A DNS update of the `resolve` upstream (a killed server leaves Docker DNS) while a connect fails makes nginx
+    # skip the next server for that request; a second pass picks a server from the updated list.
+    error_page 502 504 = @api_retry;
+  }
+
+  location @api_retry {
+    # A POST may have reached a server before a read timeout.
+    if ($request_method = POST) {
+      return 504;
+    }
+    rewrite ^/api/(.*)$ /$1 break;
+    proxy_pass http://api;
+    proxy_read_timeout 4s;
+    proxy_set_header X-Forwarded-For $remote_addr;
+  }
+
+  location /socket.io/ {
+    proxy_pass http://api;
+    # Above the Socket.IO ping interval (2 s): only a hung server goes silent this long, and the client reconnects.
+    proxy_read_timeout 3s;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header X-Forwarded-For $remote_addr;
+  }
+
+  location / {
+    # Leaflet sets inline styles; after a failover the page calls the other entry point (D7-6).
+    add_header Content-Security-Policy "default-src 'self'; img-src 'self' data: https://*.tile.openstreetmap.fr; style-src 'self' 'unsafe-inline'; connect-src 'self' https://localhost:${LB1_HTTPS_PORT} https://localhost:${LB2_HTTPS_PORT} wss://localhost:${LB1_HTTPS_PORT} wss://localhost:${LB2_HTTPS_PORT}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" always;
+    add_header X-Content-Type-Options nosniff always;
+    try_files $uri /index.html;
+  }
+}

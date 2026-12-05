@@ -7,8 +7,21 @@ import { readSession } from "./auth.ts";
 const parentRoom = (parentId: string): string => `parent:${parentId}`;
 
 // The server alone picks a socket's rooms, from the session; no client event joins one (D17-4).
-export function createRealtime(pool: pg.Pool, secret: string) {
-  const io = new Server<ClientToServerEvents, ServerToClientEvents>({ serveClient: false });
+export function createRealtime(pool: pg.Pool, secret: string, origins: string[] = []) {
+  const io = new Server<ClientToServerEvents, ServerToClientEvents>({
+    serveClient: false,
+    // Websocket only: a polling session would need sticky routing to one of the two servers (D7-8).
+    transports: ["websocket"],
+    // A client notices a hung server after pingInterval + pingTimeout (4 s) and reconnects through nginx (CM-69 AC3).
+    pingInterval: 2000,
+    pingTimeout: 2000,
+    cors: { origin: origins, credentials: true },
+    // Refused before engine.io allocates a sid. A browser always sends Origin on a websocket; a missing one is not a browser.
+    allowRequest: (req, callback) => {
+      const origin = req.headers.origin;
+      callback(null, (!origin || origins.includes(origin)) && readSession(req.headers.cookie, secret) !== undefined);
+    },
+  });
   io.use(async (socket, next) => {
     const session = readSession(socket.handshake.headers.cookie, secret);
     if (!session) return next(new Error("UNAUTHORIZED"));
@@ -26,13 +39,34 @@ export function createRealtime(pool: pg.Pool, secret: string) {
       next(new Error("UNAVAILABLE"));
     }
   });
+  const emitLocal = <E extends keyof ServerToClientEvents>(childId: string, event: E, ...args: Parameters<ServerToClientEvents[E]>): void => {
+    io.to(childRoom(childId)).emit(event, ...args);
+  };
+  const joinLocal = (parentId: string, childId: string): void => io.in(parentRoom(parentId)).socketsJoin(childRoom(childId));
+  // D7-9: every server LISTENs on 'realtime' (alert-push.ts) and acts on its own sockets, so a request on one server
+  // reaches the sockets of the other. Never rejects: the change is committed, and a client reloads on reconnect.
+  const notify = async (message: object): Promise<void> => {
+    try {
+      await pool.query("SELECT pg_notify('realtime', $1)", [JSON.stringify(message)]);
+    } catch (err) {
+      console.error("realtime notify:", (err as Error).message);
+    }
+  };
   return {
     io,
-    emitToChild<E extends keyof ServerToClientEvents>(childId: string, event: E, ...args: Parameters<ServerToClientEvents[E]>): void {
-      io.to(childRoom(childId)).emit(event, ...args);
+    emitLocal,
+    emitToChild<E extends keyof ServerToClientEvents>(childId: string, event: E, ...args: Parameters<ServerToClientEvents[E]>): Promise<void> {
+      return notify({ childId, event, args });
     },
-    joinChild(parentId: string, childId: string): void {
-      io.in(parentRoom(parentId)).socketsJoin(childRoom(childId));
+    // Local first, so this server's sockets do not depend on the LISTEN connection; a second join is a no-op.
+    async joinChild(parentId: string, childId: string): Promise<void> {
+      joinLocal(parentId, childId);
+      await notify({ join: { parentId, childId } });
+    },
+    receive(payload: string): void {
+      const message = JSON.parse(payload);
+      if (message.join) return joinLocal(message.join.parentId, message.join.childId);
+      emitLocal(message.childId, message.event, ...(message.args as [never]));
     },
   };
 }

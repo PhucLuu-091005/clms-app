@@ -47,9 +47,9 @@ export function addMonitoringRoutes(router: express.Router, pool: pg.Pool, realt
     if (enabled) {
       await pool.query("INSERT INTO monitoring_sessions (child_id) VALUES ($1) ON CONFLICT (child_id) WHERE stopped_at IS NULL DO NOTHING", [childId]);
     } else {
-      for (const alert of await stopMonitoring(pool, childId)) realtime.emitToChild(childId, "alert:updated", alert);
+      for (const alert of await stopMonitoring(pool, childId)) await realtime.emitToChild(childId, "alert:updated", alert);
     }
-    realtime.emitToChild(childId, "monitoring:changed", { child_id: childId, enabled });
+    await realtime.emitToChild(childId, "monitoring:changed", { child_id: childId, enabled });
     res.json({ enabled });
   });
 }

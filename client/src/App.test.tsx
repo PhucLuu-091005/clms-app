@@ -16,9 +16,15 @@ const socket = vi.hoisted(() => ({
     return this;
   },
   disconnect: (() => {}) as () => void,
-  connect: (() => {}) as () => void,
+  close: (() => {}) as () => void,
 }));
-vi.mock("socket.io-client", () => ({ io: () => socket }));
+const io = vi.hoisted(() => ({ calls: [] as unknown[][] }));
+vi.mock("socket.io-client", () => ({
+  io: (...args: unknown[]) => {
+    io.calls.push(args);
+    return socket;
+  },
+}));
 
 // Leaflet needs SVG and canvas, which jsdom lacks; the stub records the props and lets a test click the map.
 const map = vi.hoisted(() => ({ props: null as null | MapProps }));
@@ -60,7 +66,8 @@ let override: ((url: string, init?: RequestInit) => Response | Promise<Response>
 beforeEach(() => {
   socket.handlers = {};
   socket.disconnect = vi.fn();
-  socket.connect = vi.fn();
+  socket.close = vi.fn();
+  io.calls = [];
   session = false;
   children = [];
   areas = {};
@@ -480,15 +487,21 @@ describe("alerts (CM-67)", () => {
     expect(list.textContent).toContain("Đã nhận");
   });
 
-  it("retries a socket refused with UNAVAILABLE and shows the outage message until it connects", async () => {
+  it("opens a websocket-only socket with credentials", async () => {
+    await openDashboard();
+    expect(io.calls).toEqual([[undefined, { transports: ["websocket"], withCredentials: true }]]);
+  });
+
+  it("retries a refused socket with a new one and shows the outage message until it connects", async () => {
     await openDashboard();
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      push("connect_error", new Error("UNAVAILABLE"));
+      push("connect_error", new Error("websocket error"));
       expect(screen.getByRole("alert").textContent).toBe("Hệ thống tạm gián đoạn, thử lại sau");
-      expect(socket.connect).not.toHaveBeenCalled();
+      expect(socket.close).toHaveBeenCalledTimes(1);
+      expect(io.calls).toHaveLength(1);
       act(() => void vi.advanceTimersByTime(3000));
-      expect(socket.connect).toHaveBeenCalledTimes(1);
+      expect(io.calls).toHaveLength(2);
       push("connect");
       expect(screen.queryByRole("alert")).toBeNull();
     } finally {
@@ -496,11 +509,19 @@ describe("alerts (CM-67)", () => {
     }
   });
 
-  it("goes to the login page when the socket is refused with UNAUTHORIZED", async () => {
+  // D7-8: the server refuses the handshake without a reason, so the client asks the API whether the session ended.
+  it("goes to the login page when the socket is refused and the session ended", async () => {
     await openDashboard();
-    push("connect_error", new Error("UNAUTHORIZED"));
+    session = false;
+    push("connect_error", new Error("websocket error"));
     expect(await screen.findByRole("heading", { name: "Đăng nhập" })).toBeTruthy();
-    expect(socket.connect).not.toHaveBeenCalled();
+  });
+
+  it("stays on the dashboard when the socket is refused but the session is valid", async () => {
+    await openDashboard();
+    push("connect_error", new Error("websocket error"));
+    await waitFor(() => expect(calls("/api/auth/me")).toBe(2));
+    expect(screen.getByRole("button", { name: "Đăng xuất" })).toBeTruthy();
   });
 
   it("disconnects its socket on logout", async () => {
