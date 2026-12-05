@@ -58,7 +58,38 @@ The page starts with its own entry point. When that entry point does not answer,
 
 The API allows 120 requests per minute per IP address, 60 per minute per account and 5 logins per minute per IP address. Over a limit, it answers 429 with a `Retry-After` header. To run the server outside Docker with the Vite dev server, set `CORS_ORIGINS=http://localhost:5173`, or the server refuses the live connection.
 
-`.env` stays out of git. Compose stops with an error when `POSTGRES_PASSWORD` or `JWT_SECRET` is missing. The server stops when `JWT_SECRET` has fewer than 32 characters. Stop with `docker compose down -v`.
+`.env` stays out of git. Compose stops with an error when `POSTGRES_PASSWORD`, `REPLICATION_PASSWORD`, `JWT_SECRET` or `INTERNAL_TOKEN` is missing. The server stops when `JWT_SECRET` has fewer than 32 characters. Stop with `docker compose down -v`.
+
+## Database cluster
+
+PostgreSQL 16 runs on three Patroni nodes (`db-1`, `db-2`, `db-3`) with one `etcd` that elects the leader. The HAProxy service `db` sends port 5432 to the current leader, so every client uses `@db:5432`. No database part has a host port.
+
+- A commit waits for the leader and at least one of the two replicas (quorum mode). A replica that becomes leader holds every acknowledged commit.
+- When the leader stops, Patroni promotes a replica in about 20 to 30 s. HAProxy closes the old connections, and the clients connect again.
+- When both replicas stop, a write through the API answers 503 `DEGRADED` after 2 s. The database may still hold that change, so the message says to reload. Reads continue. The worker and the notifier commit on the leader alone after 1.5 s, so monitoring and alerts continue.
+- When a stopped node starts again, it joins as a replica.
+- When `etcd` stops, the leader keeps writing while it reaches both replicas.
+- `migrate` and every database client start only after `db` is healthy: a `SELECT 1` on `clms` through HAProxy answers.
+- Limits: one `etcd` and one HAProxy. Docker restarts HAProxy in about 1 s. The rate limit counters restart from zero after a failover.
+
+Show the cluster state: `docker compose exec db-1 patronictl -c /etc/clms-db/patroni.yml list`.
+
+## Backup and restore
+
+The scripts use `docker compose`. For another stack, set `COMPOSE_PROJECT_NAME` and `COMPOSE_ENV_FILES` first.
+
+| Command | Effect |
+| --- | --- |
+| `scripts/db-backup.sh` | Writes `backups/clms-<UTC time>.dump` (`pg_dump -Fc` of `clms`). `backups/` stays out of git. |
+| `scripts/db-restore.sh <file> [database]` | Creates the database (default `clms`) when it is missing and restores the file. Refuses a database that has a table. Prints the row count per table. |
+| `scripts/restart-drill.sh` | Turn monitoring on first. Times `docker compose down`, `up -d --wait` and the first INSIDE or OUTSIDE decision after the restart. Fails over 300 s. |
+
+To recover from a lost database:
+
+1. `docker compose down -v`
+2. `docker compose up -d --wait db` (Patroni creates an empty `clms`)
+3. `scripts/db-restore.sh backups/<file>.dump`
+4. `docker compose up -d --wait` (migrate and seed find nothing to do)
 
 ## GPS replay
 
