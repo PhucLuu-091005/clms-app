@@ -21,6 +21,7 @@ bootstrap:
       parameters:
         wal_log_hints: "on"
         # Backends of clients that gave up (query_timeout) end instead of filling max_connections.
+        # A wait for a replica ignores this check; the worker cancels those waits (worker/src/main.ts).
         client_connection_check_interval: 2s
   post_bootstrap: /etc/clms-db/post-bootstrap.sh
 postgresql:
