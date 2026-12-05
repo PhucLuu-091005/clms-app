@@ -16,9 +16,9 @@ const CHILD_A = "00000000-0000-4000-8000-0000000000a2";
 describe("alert push listener", () => {
   it("connects with a 2 s timeout and TCP keepalive after 10 s idle", async () => {
     const Real = pg.Client;
-    const created = vi.spyOn(pg, "Client").mockImplementation(function (config) {
+    const created = vi.spyOn(pg, "Client").mockImplementation(function (config?: string | pg.ClientConfig) {
       return new Real(config);
-    } as typeof pg.Client);
+    });
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const push = startAlertPush("postgres://x:x@127.0.0.1:1/x", {} as pg.Pool, {} as ReturnType<typeof createRealtime>, 60_000);
     await push.close();
