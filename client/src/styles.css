@@ -75,3 +75,79 @@ button:disabled {
   text-align: center;
   margin-top: 4rem;
 }
+.card.wide {
+  max-width: 48rem;
+}
+select {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 0.25rem;
+  padding: 0.75rem;
+  font: inherit;
+  border: 1px solid #9aa5b1;
+  border-radius: 8px;
+  background: #fff;
+}
+button.secondary {
+  color: #1f2933;
+  background: #e4e7eb;
+}
+.map {
+  height: 20rem;
+  margin-top: 1rem;
+  border-radius: 8px;
+}
+.hint {
+  margin: 0.5rem 0 0;
+  font-size: 0.9rem;
+  color: #52606d;
+}
+.dimmed {
+  opacity: 0.45;
+}
+.child {
+  margin-top: 1.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid #e4e7eb;
+}
+.badge {
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+}
+.badge.inside {
+  color: #fff;
+  background: #2f7d6d;
+}
+.badge.outside {
+  color: #fff;
+  background: #b42318;
+}
+.badge.unknown {
+  background: #e4e7eb;
+}
+.alert-banner {
+  margin-top: 1rem;
+  padding: 0.75rem 1rem;
+  color: #fff;
+  background: #b42318;
+  border-radius: 8px;
+}
+.alert-banner ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.alert-banner button {
+  color: #b42318;
+  background: #fff;
+}
+.dialog {
+  margin-top: 1rem;
+  padding: 1rem;
+  border: 2px solid #b45309;
+  border-radius: 8px;
+}
+.history {
+  padding-left: 1.25rem;
+  font-size: 0.9rem;
+}

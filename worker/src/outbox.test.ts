@@ -1,4 +1,4 @@
-import type pg from "pg";
+import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { saveArea } from "../../server/src/areas.ts";
 import { writeDecision, type DecisionWrite } from "./outbox.ts";
@@ -220,6 +220,37 @@ describe.skipIf(!testDatabaseUrl)("writeDecision", () => {
     } finally {
       client.release(true);
     }
+  });
+
+  describe("D6-1: child_status notify", () => {
+    let listener: pg.Client;
+    const heard: string[] = [];
+    beforeAll(async () => {
+      listener = new pg.Client({ connectionString: db.url });
+      await listener.connect();
+      listener.on("notification", (n) => heard.push(n.payload ?? ""));
+      await listener.query("LISTEN child_status");
+    });
+    afterAll(() => listener.end());
+    beforeEach(() => void heard.splice(0));
+    const settle = () => new Promise((r) => setTimeout(r, 100));
+
+    it("a committed decision notifies once with the child id", async () => {
+      await inside();
+      await settle();
+      expect(heard).toEqual([CHILD]);
+    });
+
+    it("a refused or failed write notifies nothing", async () => {
+      // No votes for INSIDE breaks the SAF-1 check constraint, so the INSERT fails inside the transaction.
+      await expect(write({ fix: fix(), result: "INSIDE", votes: null, reason: null })).rejects.toThrow();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      await pool.query("UPDATE monitoring_sessions SET stopped_at = now()");
+      expect(await inside()).toBeNull();
+      warn.mockRestore();
+      await settle();
+      expect(heard).toEqual([]);
+    });
   });
 
   describe("refuses the whole write", () => {

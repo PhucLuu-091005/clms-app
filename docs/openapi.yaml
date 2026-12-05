@@ -206,7 +206,7 @@ paths:
   /children/{childId}/alerts:
     parameters: [{ $ref: "#/components/parameters/childId" }]
     get:
-      summary: The alerts of the child, newest first
+      summary: Every PENDING or DELIVERED alert of the child plus its 50 newest alerts, newest first
       responses:
         "200":
           description: The alerts
@@ -227,7 +227,8 @@ paths:
         "200":
           description: >
             The alert with status ACKED. Acking a PENDING alert sets delivered_at to acked_at, because
-            the parent saw it. Repeating the call changes nothing.
+            the parent saw it. Repeating the call changes nothing. Acking does not end the episode.
+            A CANCELLED alert answers 409 CONFLICT.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Alert" }
@@ -418,8 +419,9 @@ components:
       required: [monitoring_enabled, decision, decided_at, fix, fix_recorded_at, fix_age_s, stale, reason]
       description: >
         SAF-1: INSIDE or OUTSIDE needs monitoring_enabled true, stale false and a fix. Otherwise the
-        server sends UNKNOWN with a reason. decision, fix and their times are null before the first
-        decision. stale is true when the fix is older than 60 s.
+        server sends UNKNOWN with a reason. Only a decision of the open session on the active area
+        counts; decision and decided_at are null without one. fix_age_s is rounded up, and stale is
+        true when the fix is older than 60 s or missing.
       properties:
         monitoring_enabled: { type: boolean }
         decision: { type: string, nullable: true, enum: [INSIDE, OUTSIDE, UNKNOWN, null] }

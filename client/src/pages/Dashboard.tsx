@@ -1,101 +1,97 @@
-import type { Alert, AlertStatus, AlertType, Child, ClientToServerEvents, ServerToClientEvents } from "@clms/shared";
-import { useEffect, useState, type FormEvent } from "react";
+import type { Alert, Child, ChildStatus, ClientToServerEvents, ServerToClientEvents } from "@clms/shared";
+import { useEffect, useState } from "react";
 import { io, type Socket } from "socket.io-client";
 import { ApiFailure, OUTAGE, api } from "../api";
 import { useAuth } from "../auth";
+import { AlertBanner } from "../components/AlertBanner";
+import { ChildPanel } from "../components/ChildPanel";
+import { FieldForm } from "../components/FieldForm";
+import { effectiveStatus, isOpen, mergeAlert } from "../dashboard";
 
 const NAME_ERROR = "Nhập tên của bé, tối đa 100 ký tự";
-const DEVICE_ERROR = "Mã thiết bị gồm 1 đến 64 ký tự: chữ, số, dấu chấm, gạch dưới hoặc gạch ngang";
-const DEVICE_TAKEN = "Thiết bị này đã được gắn cho bé khác";
 const SOCKET_RETRY_MS = 3000;
-const ALERT_TYPE: Record<AlertType, string> = {
-  OUT_OF_AREA: "Ra khỏi vùng an toàn",
-  SIGNAL_LOST: "Mất tín hiệu",
-  MONITORING_FAULT: "Lỗi hệ thống giám sát",
-};
-const ALERT_STATUS: Record<AlertStatus, string> = {
-  PENDING: "Mới",
-  DELIVERED: "Đã nhận",
-  ACKED: "Đã xác nhận",
-  CANCELLED: "Đã huỷ",
-};
 
-interface FieldFormProps {
-  id: string;
-  label: string;
-  button: string;
-  buttonLabel?: string;
-  valid: (value: string) => boolean;
-  invalidMessage: string;
-  send: (value: string) => Promise<void>;
-  conflictMessage?: string;
-}
-
-// Same rules as the server, which stays the authority.
-function FieldForm({ id, label, button, buttonLabel, valid, invalidMessage, send, conflictMessage }: FieldFormProps) {
-  const [value, setValue] = useState("");
-  const [error, setError] = useState("");
-  const [invalid, setInvalid] = useState(false);
-  const [sending, setSending] = useState(false);
-
-  async function onSubmit(e: FormEvent) {
-    e.preventDefault();
-    const text = value.trim();
-    setError("");
-    setInvalid(!valid(text));
-    if (!valid(text)) return setError(invalidMessage);
-    setSending(true);
-    try {
-      await send(text);
-      setValue("");
-    } catch (err) {
-      const status = err instanceof ApiFailure ? err.status : 0;
-      // Never render server text: it is English.
-      setInvalid(status === 400 || (status === 409 && !!conflictMessage));
-      setError(status === 400 ? invalidMessage : status === 409 && conflictMessage ? conflictMessage : OUTAGE);
-    }
-    setSending(false);
-  }
-
-  return (
-    <form onSubmit={onSubmit} noValidate>
-      <label htmlFor={id}>{label}</label>
-      <input
-        id={id}
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        aria-invalid={invalid}
-        aria-describedby={error ? `${id}-error` : undefined}
-      />
-      {error && <p id={`${id}-error`} role="alert" className="form-error">{error}</p>}
-      <button type="submit" disabled={sending} aria-label={buttonLabel}>{button}</button>
-    </form>
-  );
-}
+type Received = { status: ChildStatus; at: number };
 
 export function Dashboard() {
   const { parent, logout } = useAuth();
   const [failed, setFailed] = useState(false);
   const [children, setChildren] = useState<Child[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [syncFailed, setSyncFailed] = useState(false);
   // Keyed by id: the notifier resends until a delivered() lands, so one alert can arrive more than once.
   const [alerts, setAlerts] = useState<Record<string, Alert>>({});
+  const [statuses, setStatuses] = useState<Record<string, Received>>({});
+  const [monitoring, setMonitoring] = useState<Record<string, boolean>>({});
   const [socketDown, setSocketDown] = useState(false);
+  const [connects, setConnects] = useState(0);
+  const [now, setNow] = useState(Date.now());
+
+  const merge = (list: Alert[]) =>
+    setAlerts((all) => {
+      const next = { ...all };
+      for (const a of list) next[a.id] = mergeAlert(next[a.id], a);
+      return next;
+    });
+  // A status asked for before the held one arrived is older than it, so a slow reload never replaces a newer push.
+  const keepStatus = (childId: string, status: ChildStatus, at: number) =>
+    setStatuses((all) => ((all[childId]?.at ?? -Infinity) > at ? all : { ...all, [childId]: { status, at } }));
+  const keepMonitoring = (childId: string, enabled: boolean) => setMonitoring((all) => ({ ...all, [childId]: enabled }));
+  const sync = (childId: string) => {
+    const sentAt = Date.now();
+    return Promise.all([
+      api.monitoring(childId).then((m) => keepMonitoring(childId, m.enabled)),
+      api.status(childId).then((s) => {
+        keepStatus(childId, s, sentAt);
+        // Only fills a gap (GET monitoring failed): a GET status sent before a PUT off must not turn the label back on.
+        setMonitoring((all) => (childId in all ? all : { ...all, [childId]: s.monitoring_enabled }));
+      }),
+      api.alerts(childId).then(merge),
+    ]);
+  };
 
   useEffect(() => {
     api.children().then(setChildren, () => setLoadFailed(true));
   }, []);
 
+  // D6-1/D6-7: a push missed while the socket was down heals on the next connect, so reload on mount and on every connect.
+  const ids = children?.map((c) => c.id).join(",") ?? "";
+  useEffect(() => {
+    if (!ids) return;
+    Promise.all(ids.split(",").map(sync)).then(
+      () => {
+        setSyncFailed(false);
+        setFailed(false);
+      },
+      () => setSyncFailed(true),
+    );
+  }, [ids, connects]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
   useEffect(() => {
     const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io();
-    const keep = (alert: Alert) => setAlerts((all) => ({ ...all, [alert.id]: alert }));
     socket.on("alert:new", (alert, delivered) => {
-      keep(alert);
+      merge([alert]);
       delivered();
     });
-    socket.on("alert:updated", keep);
+    socket.on("alert:updated", (alert) => merge([alert]));
+    socket.on("child:status", ({ child_id, ...status }) => {
+      keepStatus(child_id, status, Date.now());
+      keepMonitoring(child_id, status.monitoring_enabled);
+    });
+    socket.on("monitoring:changed", ({ child_id, enabled }) => {
+      keepMonitoring(child_id, enabled);
+      sync(child_id).catch(() => setSyncFailed(true));
+    });
     let retry: ReturnType<typeof setTimeout> | undefined;
-    socket.on("connect", () => setSocketDown(false));
+    socket.on("connect", () => {
+      setSocketDown(false);
+      setConnects((n) => n + 1);
+    });
     // socket.io-client does not retry a handshake the server refused, so a short DB outage would end the push for good.
     socket.on("connect_error", (err) => {
       if (err.message === "UNAUTHORIZED") return void onLogout();
@@ -122,37 +118,43 @@ export function Dashboard() {
     }
   }
 
+  async function ack(alertId: string) {
+    try {
+      merge([await api.ack(alertId)]);
+      setFailed(false);
+    } catch (err) {
+      // 409: the alert was cancelled (monitoring turned off) before the ack reached the server.
+      if (err instanceof ApiFailure && err.status === 409) merge([{ ...alerts[alertId]!, status: "CANCELLED" }]);
+      else setFailed(true);
+    }
+  }
+
+  const all = Object.values(alerts);
+  const newestFirst = (a: Alert, b: Alert) => b.created_at.localeCompare(a.created_at);
+
   return (
-    <main className="card">
+    <main className="card wide">
       <h1>CLMS</h1>
       <p>{parent?.email}</p>
-      {(failed || loadFailed || socketDown) && <p role="alert" className="form-error">{OUTAGE}</p>}
-      {Object.keys(alerts).length > 0 && (
-        <ul aria-label="Cảnh báo">
-          {Object.values(alerts).map((a) => (
-            <li key={a.id}>
-              <strong>{ALERT_TYPE[a.type]}</strong>: {children?.find((c) => c.id === a.child_id)?.name ?? a.child_id} (
-              {ALERT_STATUS[a.status]})
-            </li>
-          ))}
-        </ul>
-      )}
+      {(failed || loadFailed || syncFailed || socketDown) && <p role="alert" className="form-error">{OUTAGE}</p>}
+      <AlertBanner
+        open={all.filter(isOpen).sort(newestFirst)}
+        childName={(id) => children?.find((c) => c.id === id)?.name ?? id}
+        onAck={(id) => void ack(id)}
+      />
       <h2>Các bé</h2>
       <ul>
         {children?.map((c) => (
-          <li key={c.id}>
-            <strong>{c.name}</strong>: {c.device_external_id ?? "Chưa gắn thiết bị"}
-            <FieldForm
-              id={`device-${c.id}`}
-              label={`Mã thiết bị của ${c.name}`}
-              button="Gắn thiết bị"
-              buttonLabel={`Gắn thiết bị cho ${c.name}`}
-              valid={(v) => /^[A-Za-z0-9._-]{1,64}$/.test(v)}
-              invalidMessage={DEVICE_ERROR}
-              conflictMessage={DEVICE_TAKEN}
-              send={async (v) => replace(await api.linkDevice(c.id, v))}
-            />
-          </li>
+          <ChildPanel
+            key={c.id}
+            child={c}
+            monitoring={monitoring[c.id]}
+            shown={effectiveStatus(statuses[c.id]?.status, statuses[c.id]?.at ?? 0, now, monitoring[c.id])}
+            history={all.filter((a) => a.child_id === c.id).sort(newestFirst)}
+            onLinked={replace}
+            onMonitoring={keepMonitoring}
+            onFail={() => setFailed(true)}
+          />
         ))}
       </ul>
       <FieldForm

@@ -1,11 +1,9 @@
-import type { Alert, ChildStatus, ApiError, MonitoringState } from "./api.js";
+import type { Alert, ChildStatus, MonitoringState } from "./api.js";
 
 // The server joins a socket only to the rooms of its parent's children (CM-17).
 export const childRoom = (childId: string): string => `child:${childId}`;
 
 export type ChildEvent<T> = T & { child_id: string };
-
-export type AckResult = { ok: true; alert: Alert } | { ok: false; error: ApiError };
 
 export interface ServerToClientEvents {
   "child:status": (payload: ChildEvent<ChildStatus>) => void;
@@ -16,6 +14,5 @@ export interface ServerToClientEvents {
   "monitoring:changed": (payload: ChildEvent<MonitoringState>) => void;
 }
 
-export interface ClientToServerEvents {
-  "alert:ack": (alertId: string, callback: (result: AckResult) => void) => void;
-}
+// The client sends no event: the ack goes over REST only, behind one ownership check (D6-5).
+export type ClientToServerEvents = Record<string, never>;
