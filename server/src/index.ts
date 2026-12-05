@@ -89,8 +89,9 @@ function unconfirmed(err: { code?: unknown; message?: unknown }): boolean {
 }
 
 // query_timeout covers a hung DB; connectionTimeoutMillis alone covers only connect and pool wait.
+// The worker frees a commit of this name that still waits for a lost replica after the 503 (D8-5).
 export function createPool(connectionString: string): pg.Pool {
-  return new pg.Pool({ connectionString, connectionTimeoutMillis: 2000, query_timeout: 2000 });
+  return new pg.Pool({ connectionString, application_name: "clms-api", connectionTimeoutMillis: 2000, query_timeout: 2000 });
 }
 
 export function startServer(
