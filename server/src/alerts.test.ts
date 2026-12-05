@@ -67,7 +67,7 @@ describe.skipIf(!testDatabaseUrl)("alerts API (CM-37, CM-68)", () => {
 
   describe("GET /children/:childId/alerts", () => {
     it("AC9: newest first, the contract columns only, at most 50", async () => {
-      for (let i = 0; i < 52; i++) await alert(i % 2 ? "CANCELLED" : "PENDING", { ageS: i, closed: true });
+      for (let i = 0; i < 52; i++) await alert(i % 2 ? "CANCELLED" : "ACKED", { ageS: i, closed: true });
       const res = await fetch(`${base}/children/${CHILD_A}/alerts`, { headers: { cookie: cookieA } });
       expect(res.status).toBe(200);
       const list = (await res.json()) as Array<Record<string, string>>;
@@ -78,9 +78,18 @@ describe.skipIf(!testDatabaseUrl)("alerts API (CM-37, CM-68)", () => {
       expect(list[1]!.status).toBe("CANCELLED");
     });
 
-    it("SEC-1: 404 for another parent's child", async () => {
+    it("DP-7: every PENDING or DELIVERED alert comes back, also behind 50 newer ones", async () => {
+      const old = await alert("DELIVERED", { ageS: 1000 });
+      for (let i = 0; i < 52; i++) await alert("CANCELLED", { ageS: i });
+      const list = (await (await fetch(`${base}/children/${CHILD_A}/alerts`, { headers: { cookie: cookieA } })).json()) as Alert[];
+      expect(list).toHaveLength(51);
+      expect(list.at(-1)!.id).toBe(old);
+    });
+
+    it("SEC-1: 404 and one audit row for another parent's child", async () => {
       const res = await fetch(`${base}/children/${CHILD_B}/alerts`, { headers: { cookie: cookieA } });
       expect(res.status).toBe(404);
+      expect(await audit()).toEqual([{ action: "child.access_denied", child_id: CHILD_B, parent_id: "00000000-0000-4000-8000-0000000000a1" }]);
     });
   });
 

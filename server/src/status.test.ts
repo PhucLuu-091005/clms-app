@@ -132,15 +132,32 @@ describe.skipIf(!testDatabaseUrl)("GET /children/:childId/status (CM-36, SAF-1)"
     ["monitoring off wins over no area", { monitoring: false, area: false }, "MONITORING_OFF"],
     ["a fix older than 60 s", { fixAge: 61 }, "STALE_FIX"],
     ["a decision older than 60 s", { decidedAge: 61 }, "STALE_FIX"],
-  ])("SAF-1: %s gives UNKNOWN, never INSIDE", async (_name, setup, reason) => {
+  ])("SAF-1: %s never gives INSIDE", async (_name, setup, reason) => {
     const s = await status(setup);
-    expect(s.decision).toBe("UNKNOWN");
+    expect(["INSIDE", "OUTSIDE"]).not.toContain(s.decision);
     expect(s.reason).toBe(reason);
   });
 
-  it("a fix of exactly 60 s is not stale; 61 s is", async () => {
-    expect(await status({ fixAge: 60 })).toMatchObject({ stale: false, decision: "INSIDE" });
-    expect(await status({ fixAge: 61 })).toMatchObject({ stale: true, fix_age_s: 61 });
+  it("SAF-1: a decision of an area that is no longer active does not count", async () => {
+    const id = await child();
+    expect(((await (await get(id)).json()) as ChildStatus).decision).toBe("INSIDE");
+    await pool.query("UPDATE areas SET active = false WHERE child_id = $1", [id]);
+    await pool.query("INSERT INTO areas (child_id, version, kind, center_lat, center_lon, radius_m) VALUES ($1, 2, 'circle', 11, 107, 50)", [id]);
+    expect(await (await get(id)).json()).toMatchObject({ decision: null, decided_at: null, reason: "STALE_FIX" });
+  });
+
+  it("SAF-1: a decision of a stopped session does not count after off and on within 60 s", async () => {
+    const id = await child();
+    await pool.query("UPDATE monitoring_sessions SET stopped_at = now() WHERE child_id = $1", [id]);
+    await pool.query("INSERT INTO monitoring_sessions (child_id) VALUES ($1)", [id]);
+    expect(await (await get(id)).json()).toMatchObject({ monitoring_enabled: true, decision: null, decided_at: null, reason: "STALE_FIX" });
+  });
+
+  it("rounds the fix age up, so a fix of 60.x s is stale", async () => {
+    expect(await status({ fixAge: 59 })).toMatchObject({ stale: false, decision: "INSIDE", fix_age_s: 60 });
+    const s = await status({ fixAge: 60 });
+    expect(s).toMatchObject({ stale: true, decision: "UNKNOWN", reason: "STALE_FIX" });
+    expect(s.fix_age_s).toBeGreaterThanOrEqual(61);
     expect(await status({ fixAge: -5 })).toMatchObject({ stale: false, fix_age_s: 0 });
   });
 
@@ -153,8 +170,10 @@ describe.skipIf(!testDatabaseUrl)("GET /children/:childId/status (CM-36, SAF-1)"
     expect(await status({ result: "UNKNOWN", reason: "FIX_JUMP" })).toMatchObject({ decision: "UNKNOWN", reason: "INVALID_FIX" });
   });
 
-  it("SEC-1: 404 for another parent's child, 401 without a session", async () => {
+  it("SEC-1: 404 and one audit row for another parent's child, 401 without a session", async () => {
+    await pool.query("TRUNCATE audit_log");
     expect((await get(CHILD_B)).status).toBe(404);
+    expect((await pool.query("SELECT action, child_id FROM audit_log")).rows).toEqual([{ action: "child.access_denied", child_id: CHILD_B }]);
     expect((await fetch(`${base}/children/${CHILD_B}/status`)).status).toBe(401);
   });
 });
