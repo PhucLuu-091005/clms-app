@@ -1,7 +1,7 @@
 name: clms
 
 x-server: &server
-  image: clms-server
+  image: ${COMPOSE_PROJECT_NAME}-server
   build: { context: ., dockerfile: Dockerfile }
   environment: &server-env
     DATABASE_URL: postgres://clms:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/clms
@@ -62,7 +62,7 @@ x-restartable: &restartable
 # Reuses the server image: gps-adapter has no dependencies of its own. Two copies; the worker falls over to the other (D9-2).
 x-gps-adapter: &gps-adapter
   <<: *restartable
-  image: clms-server
+  image: ${COMPOSE_PROJECT_NAME}-server
   build: { context: ., dockerfile: Dockerfile }
   working_dir: /app/gps-adapter
   command: ["node", "src/server.ts"]
@@ -80,7 +80,7 @@ x-gps-adapter: &gps-adapter
 # instead of waiting 15 s for it to expire.
 x-worker: &worker
   <<: *restartable
-  image: clms-server
+  image: ${COMPOSE_PROJECT_NAME}-server
   build: { context: ., dockerfile: Dockerfile }
   working_dir: /app/worker
   command: ["node", "src/main.ts"]
@@ -102,7 +102,7 @@ x-worker: &worker
 
 x-notifier: &notifier
   <<: *restartable
-  image: clms-server
+  image: ${COMPOSE_PROJECT_NAME}-server
   build: { context: ., dockerfile: Dockerfile }
   working_dir: /app/worker
   command: ["node", "src/notifier-main.ts"]
@@ -207,7 +207,7 @@ services:
 
   # Reuses the server image, which holds data/exports: gps-cloud has no dependencies of its own.
   gps-cloud:
-    image: clms-server
+    image: ${COMPOSE_PROJECT_NAME}-server
     build: { context: ., dockerfile: Dockerfile }
     working_dir: /app/gps-cloud
     command: ["node", "src/server.ts"]
@@ -230,7 +230,7 @@ services:
   # Checkers A, B and C (FT-4) have no host port: only the worker calls them. A and C reuse the server image.
   checker-a:
     <<: *restartable
-    image: clms-server
+    image: ${COMPOSE_PROJECT_NAME}-server
     build: { context: ., dockerfile: Dockerfile }
     working_dir: /app/checkers/a
     command: ["node", "src/server.ts"]
@@ -242,7 +242,7 @@ services:
 
   checker-b:
     <<: *restartable
-    image: clms-checker-b
+    image: ${COMPOSE_PROJECT_NAME}-checker-b
     build: { context: checkers/b }
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:3302/health', timeout=2).status == 200 else 1)"]
@@ -252,7 +252,7 @@ services:
 
   checker-c:
     <<: *restartable
-    image: clms-server
+    image: ${COMPOSE_PROJECT_NAME}-server
     build: { context: ., dockerfile: Dockerfile }
     working_dir: /app/checkers/c
     command: ["node", "src/server.ts"]
