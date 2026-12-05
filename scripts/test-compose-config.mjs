@@ -102,6 +102,21 @@ test("only the restartable services carry the watchdog label", () => {
   assert.deepEqual(labelled, [...RESTARTABLE].sort());
 });
 
+// CM-43 D9-5, D9-6: no input from outside; the Docker socket is root-equivalent on the host (known risk).
+test("the watchdog publishes no port, mounts the Docker socket, knows its project and reads INTERNAL_TOKEN from .env", () => {
+  const w = resolved().watchdog;
+  assert.ok(w);
+  assert.equal(w.ports, undefined);
+  assert.equal(w.restart, "unless-stopped");
+  assert.ok(w.volumes.some((v) => v.source === "/var/run/docker.sock" && v.target === "/var/run/docker.sock"));
+  assert.equal(w.environment.COMPOSE_PROJECT, "clms-config-test");
+  assert.equal(w.environment.INTERNAL_TOKEN, "internal-token");
+  assert.match(w.environment.DATABASE_URL, /@db:5432\/clms$/);
+  assert.equal(w.depends_on.migrate?.condition, "service_completed_successfully");
+  const raw = read("docker-compose.yml").split(/^  watchdog:\n/m)[1].split(/\n\n/)[0];
+  assert.match(raw, /INTERNAL_TOKEN: \$\{INTERNAL_TOKEN:\?[^}]+\}/);
+});
+
 const service = (name) => read("docker-compose.yml").split(new RegExp(`^  ${name}:\\n`, "m"))[1]?.split(/\n\n/)[0];
 
 // CM-69 FT-1/AR-1: two API servers behind two entry points; one of each may die.

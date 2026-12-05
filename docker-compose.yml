@@ -278,6 +278,18 @@ services:
     <<: *notifier
     environment: { <<: *notifier-env, NOTIFIER_ID: notifier-2 }
 
+  # CM-43: no port and no input; it restarts only containers labelled clms.watchdog=restart of its own project (D9-6).
+  # The Docker socket is root-equivalent on the host: a known risk (CM-49).
+  watchdog:
+    build: { context: watchdog }
+    environment:
+      DATABASE_URL: postgres://clms:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/clms
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
+      COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME}
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    restart: unless-stopped
+
   lb-1:
     <<: *lb
     ports: ["${LB1_HTTP_PORT:-18080}:80", "${LB1_HTTPS_PORT:-18443}:443"]
