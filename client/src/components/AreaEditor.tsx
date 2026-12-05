@@ -22,6 +22,11 @@ export function AreaEditor({ childId, name, monitoring, fix, stale, onEnable }: 
   const [saved, setSaved] = useState(false);
   const [sending, setSending] = useState(false);
 
+  // The prompt answers one save made while off; once monitoring is on, a later turn-off must not bring it back.
+  useEffect(() => {
+    if (monitoring) setSaved(false);
+  }, [monitoring]);
+
   useEffect(() => {
     api.area(childId).then(
       (c) => setArea(c.area),

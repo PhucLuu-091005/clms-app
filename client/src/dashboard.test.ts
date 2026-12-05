@@ -58,13 +58,14 @@ describe("effectiveStatus (D6-3, SAF-1)", () => {
     reason: null,
   };
 
-  it("ages the fix by the seconds since the status arrived", () => {
-    expect(effectiveStatus(base, 1000, 1000 + 7900)).toMatchObject({ decision: "INSIDE", age: 10, stale: false });
+  it("ages the fix by the seconds since the status was asked for, rounded up", () => {
+    expect(effectiveStatus(base, 1000, 1000 + 7000)).toMatchObject({ decision: "INSIDE", age: 10, stale: false });
+    expect(effectiveStatus(base, 1000, 1000 + 7100)).toMatchObject({ age: 11 });
   });
 
   it("turns INSIDE into UNKNOWN once the aged fix passes 60 s, even with no new push", () => {
     expect(effectiveStatus(base, 0, 57_000)).toMatchObject({ decision: "INSIDE", age: 60, stale: false });
-    expect(effectiveStatus(base, 0, 58_000)).toMatchObject({ decision: "UNKNOWN", age: 61, stale: true, reason: "STALE_FIX" });
+    expect(effectiveStatus(base, 0, 57_001)).toMatchObject({ decision: "UNKNOWN", age: 61, stale: true, reason: "STALE_FIX" });
     expect(effectiveStatus({ ...base, decision: "OUTSIDE" }, 0, 58_000).decision).toBe("UNKNOWN");
   });
 
@@ -72,6 +73,12 @@ describe("effectiveStatus (D6-3, SAF-1)", () => {
     expect(effectiveStatus(undefined, 0, 0)).toMatchObject({ decision: "UNKNOWN", age: null, stale: true, fix: null });
     expect(effectiveStatus({ ...base, decision: null }, 0, 0).decision).toBe("UNKNOWN");
     expect(effectiveStatus({ ...base, stale: true }, 0, 0)).toMatchObject({ decision: "UNKNOWN", stale: true });
+  });
+
+  it("SAF-1: is UNKNOWN with MONITORING_OFF when the client knows monitoring is off", () => {
+    expect(effectiveStatus(base, 0, 0, false)).toMatchObject({ decision: "UNKNOWN", reason: "MONITORING_OFF" });
+    expect(effectiveStatus(base, 0, 0, true).decision).toBe("INSIDE");
+    expect(effectiveStatus(base, 0, 0, undefined).decision).toBe("INSIDE");
   });
 
   it("keeps the server reason, GPS_UNAVAILABLE included, after ageing", () => {

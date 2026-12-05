@@ -64,16 +64,19 @@ export interface Shown {
 }
 
 // DP-6: a dead worker sends no push, so the client ages the last status itself and never keeps showing an old INSIDE.
-export function effectiveStatus(s: ChildStatus | undefined, receivedAt: number, now: number): Shown {
+// `since` is when the status was asked for (or pushed) and the seconds round up, so a slow answer only ages it sooner.
+// `monitoring` is the client's own state: after a PUT off, no push may come to replace the last INSIDE.
+export function effectiveStatus(s: ChildStatus | undefined, since: number, now: number, monitoring?: boolean): Shown {
   if (!s) return { decision: "UNKNOWN", age: null, stale: true, reason: null, fix: null };
-  const age = s.fix_age_s === null ? null : s.fix_age_s + Math.max(0, Math.floor((now - receivedAt) / 1000));
+  const age = s.fix_age_s === null ? null : s.fix_age_s + Math.max(0, Math.ceil((now - since) / 1000));
   const stale = s.stale || age === null || age > 60;
   const decided = s.decision === "INSIDE" || s.decision === "OUTSIDE";
+  const off = monitoring === false;
   return {
-    decision: decided && !stale ? s.decision! : "UNKNOWN",
+    decision: decided && !stale && !off ? s.decision! : "UNKNOWN",
     age,
     stale,
-    reason: s.reason ?? (stale ? "STALE_FIX" : null),
+    reason: off ? "MONITORING_OFF" : (s.reason ?? (stale ? "STALE_FIX" : null)),
     fix: s.fix,
   };
 }

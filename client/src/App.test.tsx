@@ -55,7 +55,7 @@ let monitoring: Record<string, boolean>;
 let statuses: Record<string, ChildStatus>;
 let alertList: Alert[];
 // A test sets this to answer one URL its own way; it returns undefined for the rest.
-let override: ((url: string, init?: RequestInit) => Response | undefined) | undefined;
+let override: ((url: string, init?: RequestInit) => Response | Promise<Response> | undefined) | undefined;
 
 beforeEach(() => {
   socket.handlers = {};
@@ -111,7 +111,7 @@ beforeEach(() => {
       }
       if (what === "area") return json(200, { config_version: areas[id] ? 1 : 0, area: areas[id] ?? null });
       if (what === "monitoring" && init?.method === "PUT") monitoring[id] = body.enabled;
-      if (what === "monitoring") return json(200, { enabled: monitoring[id] ?? false });
+      if (what === "monitoring") return json(200, { enabled: monitoring[id] ?? statuses[id]?.monitoring_enabled ?? false });
       if (what === "status") return json(200, statuses[id] ?? OFF_STATUS);
       return json(200, alertList.filter((a) => a.child_id === id));
     }
@@ -718,6 +718,78 @@ describe("B6 dashboard", () => {
       push("connect");
       await waitFor(() => expect(requests("GET", "/api/children/c1/status").length).toBe(before + 1));
       expect(requests("GET", "/api/children/c1/alerts").length).toBe(before + 1);
+    });
+  });
+
+  describe("review round 1", () => {
+    afterEach(() => vi.useRealTimers());
+    const later = (ms: number, body: unknown) => new Promise<Response>((r) => setTimeout(() => r(json(200, body)), ms));
+
+    it("#2: a GET status that answers 5 s late is aged from the moment it was sent", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      monitoring.c1 = true;
+      override = (url) => (url === "/api/children/c1/status" ? later(5000, { ...FRESH, fix_age_s: 50 }) : undefined);
+      await openDashboard();
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      await waitFor(() => expect(badge()).toBe("Trong vùng (INSIDE)"));
+      expect(document.body.textContent).toMatch(/cập nhật 5[56] giây trước/);
+      await act(() => vi.advanceTimersByTimeAsync(6000));
+      expect(badge()).toBe("Không xác định (UNKNOWN)");
+    });
+
+    it("#2: a GET status sent before a push and answered after it does not replace the push", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      monitoring.c1 = true;
+      override = (url) => (url === "/api/children/c1/status" ? later(3000, FRESH) : undefined);
+      await openDashboard();
+      push("child:status", { ...FRESH, decision: "UNKNOWN", reason: "GPS_UNAVAILABLE", child_id: "c1" });
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(badge()).toBe("Không xác định (UNKNOWN)");
+      expect(screen.getByText("Giám sát tạm gián đoạn")).toBeTruthy();
+    });
+
+    it("#3: turning monitoring off shows UNKNOWN at once, with no push", async () => {
+      statuses.c1 = FRESH;
+      monitoring.c1 = true;
+      const user = await openDashboard();
+      await waitFor(() => expect(badge()).toBe("Trong vùng (INSIDE)"));
+      await user.click(screen.getByRole("button", { name: "Tắt giám sát cho Bé An" }));
+      await waitFor(() => expect(badge()).toBe("Không xác định (UNKNOWN)"));
+    });
+
+    it("#5: the label comes from the status when GET monitoring fails, and from each push", async () => {
+      override = (url) => (url === "/api/children/c1/monitoring" ? json(503, { code: "DEGRADED", message: "x" }) : undefined);
+      statuses.c1 = FRESH;
+      await openDashboard();
+      expect(await screen.findByText("ĐANG BẬT")).toBeTruthy();
+      push("child:status", { ...OFF_STATUS, child_id: "c1" });
+      expect(screen.getByText("ĐANG TẮT")).toBeTruthy();
+    });
+
+    it("#6: the 'turn on' prompt follows only a save made while off", async () => {
+      const user = await openDashboard();
+      await screen.findByText("ĐANG TẮT");
+      pick(10.77, 106.66);
+      await user.type(screen.getByLabelText("Bán kính (m)"), "100");
+      await user.click(screen.getByRole("button", { name: "Lưu vùng" }));
+      await user.click(await screen.findByRole("button", { name: "Bật giám sát" }));
+      await screen.findByText("ĐANG BẬT");
+      push("monitoring:changed", { child_id: "c1", enabled: false });
+      expect(screen.getByText("ĐANG TẮT")).toBeTruthy();
+      expect(screen.queryByText("Giám sát đang tắt. Bật giám sát?")).toBeNull();
+    });
+
+    it("#9: a successful ack clears the outage line of a failed one", async () => {
+      alertList = [{ ...ALERT }];
+      let fail = true;
+      override = (url) => (url === "/api/alerts/a1/ack" && fail ? json(503, { code: "DEGRADED", message: "x" }) : undefined);
+      const user = await openDashboard();
+      await user.click(await screen.findByRole("button", { name: "Tôi đã biết" }));
+      expect(await screen.findByText("Hệ thống tạm gián đoạn, thử lại sau")).toBeTruthy();
+      fail = false;
+      await user.click(screen.getByRole("button", { name: "Tôi đã biết" }));
+      await waitFor(() => expect(screen.queryByText("Hệ thống tạm gián đoạn, thử lại sau")).toBeNull());
+      expect(screen.queryByRole("list", { name: "Cảnh báo" })).toBeNull();
     });
   });
 
