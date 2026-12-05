@@ -206,7 +206,7 @@ paths:
   /children/{childId}/alerts:
     parameters: [{ $ref: "#/components/parameters/childId" }]
     get:
-      summary: The alerts of the child, newest first
+      summary: The alerts of the child, newest first, at most 50
       responses:
         "200":
           description: The alerts
@@ -227,7 +227,8 @@ paths:
         "200":
           description: >
             The alert with status ACKED. Acking a PENDING alert sets delivered_at to acked_at, because
-            the parent saw it. Repeating the call changes nothing.
+            the parent saw it. Repeating the call changes nothing. Acking does not end the episode.
+            A CANCELLED alert answers 409 CONFLICT.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Alert" }
