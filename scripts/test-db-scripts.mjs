@@ -13,17 +13,25 @@ const script = (name) => fileURLToPath(new URL(name, import.meta.url));
 const restore = script("db-restore.sh");
 const root = fileURLToPath(new URL("../", import.meta.url));
 
-// The scripts reach Postgres only through `docker compose run --rm -T pgtools`; this stand-in runs the same
-// client tools in postgres:16 against the test server instead of the compose stack.
+const docker = () => execFileSync("sh", ["-c", "command -v docker"], { encoding: "utf8" }).trim();
+const clientArgs = ["run", "--rm", "-i", "--add-host=host.docker.internal:host-gateway", "-e", "PGHOST", "-e", "PGPORT", "-e", "PGUSER", "-e", "PGPASSWORD", "postgres:16"];
+
+// The scripts reach Postgres only through `docker compose run --rm -T --no-deps pgtools`; this stand-in runs the same
+// client tools in postgres:16 against the test server instead of the compose stack. Like a fresh stack, it prints
+// build output on stdout for `build` and for a first `run` that no build came before (B8 QA: it ended up in $open).
 function shim(dir) {
-  const docker = execFileSync("sh", ["-c", "command -v docker"], { encoding: "utf8" }).trim();
   const file = join(dir, "docker");
   writeFileSync(
     file,
     `#!/bin/sh
-[ "$1 $2 $3 $4 $5" = "compose run --rm -T pgtools" ] || { echo "unexpected docker call: $*" >&2; exit 99; }
-shift 5
-exec "${docker}" run --rm -i --add-host=host.docker.internal:host-gateway -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD postgres:16 "$@"
+case "$*" in
+  "compose build -q pgtools") echo "#1 [internal] load build definition from Dockerfile"; touch "${dir}/built"; exit 0 ;;
+  "compose run --rm -T --no-deps pgtools "*) ;;
+  *) echo "unexpected docker call: $*" >&2; exit 99 ;;
+esac
+[ -f "${dir}/built" ] || { echo "#1 [internal] load build definition from Dockerfile"; touch "${dir}/built"; }
+shift 6
+exec "${docker()}" ${clientArgs.join(" ")} "$@"
 `,
   );
   chmodSync(file, 0o755);
@@ -70,7 +78,7 @@ test("db-restore.sh", { skip: !url && "TEST_DATABASE_URL is not set" }, async (t
   await src.query("CREATE UNLOGGED TABLE hits (k text PRIMARY KEY); INSERT INTO hits VALUES ('a'), ('b')");
   await src.end();
   const dump = join(dir, "source.dump");
-  const dumped = spawnSync("docker", ["compose", "run", "--rm", "-T", "pgtools", "pg_dump", "-Fc", "-d", source], { env, maxBuffer: 1 << 24 });
+  const dumped = spawnSync(docker(), [...clientArgs, "pg_dump", "-Fc", "-d", source], { env, maxBuffer: 1 << 24 });
   assert.equal(dumped.status, 0, String(dumped.stderr));
   writeFileSync(dump, dumped.stdout);
 
@@ -147,6 +155,18 @@ test("db-backup.sh writes a restorable custom-format dump into backups/", { skip
   const restored = spawnSync("sh", [restore, join(root, file), target], { env, encoding: "utf8" });
   assert.equal(restored.status, 0, restored.stderr);
   assert.match(restored.stdout, /^kids 4$/m);
+
+  const c2 = new pg.Client({ connectionString: u.href });
+  await c2.connect();
+  await c2.query("CREATE TABLE monitoring_sessions (stopped_at timestamptz)");
+  await c2.end();
+  const fresh = mkdtempSync(join(tmpdir(), "clms-db-scripts-"));
+  t.after(() => rmSync(fresh, { recursive: true, force: true }));
+  shim(fresh);
+  const drill = spawnSync("sh", [script("restart-drill.sh")], { env: shimEnv(fresh), encoding: "utf8" });
+  assert.equal(drill.status, 2);
+  assert.doesNotMatch(drill.stderr, /integer expression/);
+  assert.match(drill.stderr, /turn monitoring on for a child first/);
 });
 
 test("restart-drill.sh says when the stack is not reachable", { skip: !url && "TEST_DATABASE_URL is not set" }, () => {

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Usage: scripts/db-restore.sh <file.dump> [database=clms]
 # Restores a backup into an empty database (D8-8): creates it when missing, never overwrites a database with tables.
-# Another stack: set COMPOSE_PROJECT_NAME and COMPOSE_ENV_FILES first.
+# Needs the stack (at least `db`) running. Another stack: set COMPOSE_PROJECT_NAME and COMPOSE_ENV_FILES first.
 set -eu
 export LC_ALL=C
 file=${1:-}
@@ -14,7 +14,10 @@ case $db in
   '' | [!a-z_]* | *[!a-z0-9_]*) echo "database name must match [a-z_][a-z0-9_]*: $db" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/.."
-pg() { docker compose run --rm -T pgtools "$@"; }
+# A fresh stack has no pgtools image yet: a run would build it and print the build on stdout, into the captured
+# output. So build first, all output to stderr; --no-deps keeps a run from building or starting other services.
+docker compose build -q pgtools >&2
+pg() { docker compose run --rm -T --no-deps pgtools "$@"; }
 sql() { pg psql -X -q -v ON_ERROR_STOP=1 -tA -d "$1" -c "$2"; }
 
 created=
