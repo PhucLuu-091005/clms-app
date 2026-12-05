@@ -172,6 +172,16 @@ test("the lb image has no global tag", () => {
   assert.doesNotMatch(read("docker-compose.yml"), /image: clms-lb/);
 });
 
+// B9 R11: a global tag lets one stack's build replace the images of every other stack on this machine.
+test("the server and checker-b images are named per compose project", () => {
+  assert.doesNotMatch(read("docker-compose.yml"), /image: clms-/);
+  const services = resolved();
+  for (const name of ["server-1", "migrate", "gps-cloud", "gps-adapter-1", "checker-a", "checker-c", "worker-1", "notifier-2"]) {
+    assert.equal(services[name].image, "clms-config-test-server", name);
+  }
+  assert.equal(services["checker-b"].image, "clms-config-test-checker-b");
+});
+
 // CM-70 FT-3 (D8-1): 3 Patroni nodes and an etcd behind HAProxy, so every DATABASE_URL stays @db:5432.
 test("the database is 3 Patroni nodes, etcd and an HAProxy named db, none on a host port", () => {
   const compose = read("docker-compose.yml");
