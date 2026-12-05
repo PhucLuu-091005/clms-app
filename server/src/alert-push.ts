@@ -2,6 +2,7 @@ import pg from "pg";
 import type { Alert } from "../../shared/src/api.ts";
 import { childRoom } from "../../shared/src/events.ts";
 import type { Realtime } from "./realtime.ts";
+import { loadStatus } from "./status.ts";
 
 export const COLUMNS = "id, child_id, type, status, created_at, delivered_at, acked_at";
 
@@ -31,6 +32,11 @@ export function startAlertPush(connectionString: string, pool: pg.Pool, realtime
     }
   }
 
+  // D6-1: the worker notifies after each committed decision; the client reloads on every reconnect, so a lost NOTIFY heals.
+  async function status(childId: string): Promise<void> {
+    realtime.emitToChild(childId, "child:status", { ...(await loadStatus(pool, childId)), child_id: childId });
+  }
+
   function listen(): void {
     const c = new pg.Client({ connectionString, keepAlive: true });
     client = c;
@@ -44,9 +50,9 @@ export function startAlertPush(connectionString: string, pool: pg.Pool, realtime
     };
     c.on("error", reconnect);
     c.on("end", () => reconnect());
-    c.on("notification", (n) => void push(n.payload ?? "").catch(log));
+    c.on("notification", (n) => void (n.channel === "child_status" ? status : push)(n.payload ?? "").catch(log));
     c.connect()
-      .then(() => c.query("LISTEN alert_push"))
+      .then(() => c.query("LISTEN alert_push; LISTEN child_status"))
       .catch(reconnect);
   }
 
