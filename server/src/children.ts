@@ -3,6 +3,7 @@ import type pg from "pg";
 import { fail } from "./auth.ts";
 import type { Realtime } from "./realtime.ts";
 import { CHILD_SELECT, childGuard } from "./ownership.ts";
+import { addAlertRoutes } from "./alerts.ts";
 import { addAreaRoutes } from "./areas.ts";
 import { addMonitoringRoutes } from "./monitoring.ts";
 import { addStatusRoutes } from "./status.ts";
@@ -61,6 +62,7 @@ export function childRoutes(pool: pg.Pool, realtime: Realtime): express.Router {
   addAreaRoutes(router, pool);
   addMonitoringRoutes(router, pool, realtime);
   addStatusRoutes(router, pool);
+  addAlertRoutes(router, pool, realtime);
 
   return router;
 }
