@@ -33,14 +33,22 @@ export function Dashboard() {
       for (const a of list) next[a.id] = mergeAlert(next[a.id], a);
       return next;
     });
-  const keepStatus = (childId: string, status: ChildStatus) => setStatuses((all) => ({ ...all, [childId]: { status, at: Date.now() } }));
+  // A status asked for before the held one arrived is older than it, so a slow reload never replaces a newer push.
+  const keepStatus = (childId: string, status: ChildStatus, at: number) =>
+    setStatuses((all) => ((all[childId]?.at ?? -Infinity) > at ? all : { ...all, [childId]: { status, at } }));
   const keepMonitoring = (childId: string, enabled: boolean) => setMonitoring((all) => ({ ...all, [childId]: enabled }));
-  const sync = (childId: string) =>
-    Promise.all([api.monitoring(childId), api.status(childId), api.alerts(childId)]).then(([m, s, list]) => {
-      keepMonitoring(childId, m.enabled);
-      keepStatus(childId, s);
-      merge(list);
-    });
+  const sync = (childId: string) => {
+    const sentAt = Date.now();
+    return Promise.all([
+      api.monitoring(childId).then((m) => keepMonitoring(childId, m.enabled)),
+      api.status(childId).then((s) => {
+        keepStatus(childId, s, sentAt);
+        // Only fills a gap (GET monitoring failed): a GET status sent before a PUT off must not turn the label back on.
+        setMonitoring((all) => (childId in all ? all : { ...all, [childId]: s.monitoring_enabled }));
+      }),
+      api.alerts(childId).then(merge),
+    ]);
+  };
 
   useEffect(() => {
     api.children().then(setChildren, () => setLoadFailed(true));
@@ -51,7 +59,10 @@ export function Dashboard() {
   useEffect(() => {
     if (!ids) return;
     Promise.all(ids.split(",").map(sync)).then(
-      () => setSyncFailed(false),
+      () => {
+        setSyncFailed(false);
+        setFailed(false);
+      },
       () => setSyncFailed(true),
     );
   }, [ids, connects]);
@@ -68,7 +79,10 @@ export function Dashboard() {
       delivered();
     });
     socket.on("alert:updated", (alert) => merge([alert]));
-    socket.on("child:status", ({ child_id, ...status }) => keepStatus(child_id, status));
+    socket.on("child:status", ({ child_id, ...status }) => {
+      keepStatus(child_id, status, Date.now());
+      keepMonitoring(child_id, status.monitoring_enabled);
+    });
     socket.on("monitoring:changed", ({ child_id, enabled }) => {
       keepMonitoring(child_id, enabled);
       sync(child_id).catch(() => setSyncFailed(true));
@@ -107,6 +121,7 @@ export function Dashboard() {
   async function ack(alertId: string) {
     try {
       merge([await api.ack(alertId)]);
+      setFailed(false);
     } catch (err) {
       // 409: the alert was cancelled (monitoring turned off) before the ack reached the server.
       if (err instanceof ApiFailure && err.status === 409) merge([{ ...alerts[alertId]!, status: "CANCELLED" }]);
@@ -134,7 +149,7 @@ export function Dashboard() {
             key={c.id}
             child={c}
             monitoring={monitoring[c.id]}
-            shown={effectiveStatus(statuses[c.id]?.status, statuses[c.id]?.at ?? 0, now)}
+            shown={effectiveStatus(statuses[c.id]?.status, statuses[c.id]?.at ?? 0, now, monitoring[c.id])}
             history={all.filter((a) => a.child_id === c.id).sort(newestFirst)}
             onLinked={replace}
             onMonitoring={keepMonitoring}
