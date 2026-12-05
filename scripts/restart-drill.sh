@@ -7,7 +7,10 @@ cd "$(dirname "$0")/.."
 LIMIT=300
 sql() { docker compose run --rm -T pgtools psql -X -q -v ON_ERROR_STOP=1 -tA -d clms -c "$1" 2>/dev/null; }
 
-open=$(sql "SELECT count(*) FROM monitoring_sessions WHERE stopped_at IS NULL")
+open=$(sql "SELECT count(*) FROM monitoring_sessions WHERE stopped_at IS NULL") || {
+  echo "stack not reachable: start it with docker compose up -d --wait" >&2
+  exit 2
+}
 [ "$open" -gt 0 ] || { echo "turn monitoring on for a child first" >&2; exit 2; }
 # Decision ids only grow, so a larger id was written after the restart; no clock compare between host and database.
 last=$(sql "SELECT coalesce(max(id), 0) FROM decisions")
