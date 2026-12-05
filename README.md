@@ -64,9 +64,11 @@ The API allows 120 requests per minute per IP address, 60 per minute per account
 
 PostgreSQL 16 runs on three Patroni nodes (`db-1`, `db-2`, `db-3`) with one `etcd` that elects the leader. The HAProxy service `db` sends port 5432 to the current leader, so every client uses `@db:5432`. No database part has a host port.
 
-- A commit waits for the leader and at least one of the two replicas (quorum mode). A replica that becomes leader holds every acknowledged commit.
+- A commit waits for the leader and at least one of the two replicas (quorum mode). A replica that becomes leader holds every commit that the API acknowledged.
+- The worker and the notifier wait at most 400 ms for a replica. Without an answer, the commit stays on the leader alone. If the leader stops at that moment, that decision or alert update is lost, and the next cycle (5 s) writes it again.
 - When the leader stops, Patroni promotes a replica in about 20 to 30 s. HAProxy closes the old connections, and the clients connect again.
-- When both replicas stop, a write through the API answers 503 `DEGRADED` after 2 s. The database may still hold that change, so the message says to reload. Reads continue. The worker and the notifier cancel their own commit that waits for a replica (at once when no replica streams, else after 1 s), so the commit stays on the leader alone and monitoring and alerts continue. They also cancel the wait of an API commit after 2.5 s, after its 503, so it does not keep its row locks.
+- When both replicas stop, a write through the API answers 503 `DEGRADED` after 2 s. The database may still hold that change, so the message says to reload. Reads continue. The worker and the notifier end their own commit's wait at once, so monitoring and alerts continue. The worker also ends the wait of an API commit after 2.1 s, just after its 503, so the commit does not keep its row locks. A decision for that child can still fail for one cycle.
+- A replica that hangs (paused, cut off) stops counting after 5 s (`wal_sender_timeout`).
 - When a stopped node starts again, it joins as a replica.
 - When `etcd` stops, the leader keeps writing while it reaches both replicas.
 - `migrate` and every database client start only after `db` is healthy: a `SELECT 1` on `clms` through HAProxy answers.

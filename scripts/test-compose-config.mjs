@@ -125,6 +125,7 @@ test("the database is 3 Patroni nodes, etcd and an HAProxy named db, none on a h
   assert.match(node, /build: \{ context: db \}/);
   assert.match(node, /restart: unless-stopped/);
   assert.match(node, /healthcheck:/);
+  assert.match(node, /start_period: 60s/);
   const volumes = new Set();
   for (const name of ["db-1", "db-2", "db-3"]) {
     assert.match(service(name) ?? "", /<<: \*db-node/, name);
@@ -178,6 +179,10 @@ test("Patroni commits on a majority and keeps the agreed timings", () => {
     /use_pg_rewind: true/,
     /wal_log_hints: "on"/,
     /client_connection_check_interval: 2s/,
+    // B8 R2: a hung replica stops counting as streaming after 5 s, so the worker no longer waits for it.
+    /wal_sender_timeout: 5s/,
+    // B8 R1: a new replica copies the leader at once instead of after a spread checkpoint (about 95 s).
+    /basebackup:\n\s+- checkpoint: fast/,
   ]) assert.match(cfg, re);
 });
 
