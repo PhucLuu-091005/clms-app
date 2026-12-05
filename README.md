@@ -45,7 +45,20 @@ cp .env.example .env   # then change the placeholder secrets
 docker compose up -d --build --wait --wait-timeout 120
 ```
 
-The client listens on `http://localhost:${CLIENT_PORT:-8080}`. The client proxies `/api` to the server, so `/api/health` returns the server and database state. `.env` stays out of git. Compose stops with an error when `POSTGRES_PASSWORD` or `JWT_SECRET` is missing. The server stops when `JWT_SECRET` has fewer than 32 characters. Stop with `docker compose down -v`.
+Two API servers (`server-1`, `server-2`) run behind two nginx entry points (`lb-1`, `lb-2`). Each entry point serves the web page and spreads `/api` and `/socket.io` over both servers, so `/api/health` returns the state of one server and the database.
+
+| Entry point | HTTPS | HTTP (redirects to HTTPS) |
+| --- | --- | --- |
+| `lb-1` | `https://localhost:${LB1_HTTPS_PORT:-18443}` | `http://localhost:${LB1_HTTP_PORT:-18080}` |
+| `lb-2` | `https://localhost:${LB2_HTTPS_PORT:-18444}` | `http://localhost:${LB2_HTTP_PORT:-18081}` |
+
+Each image build makes a self-signed certificate for `localhost` and `127.0.0.1`. It is for the demo only. Before the first use, open both HTTPS addresses in the browser and accept the certificate warning for each (Chrome: "Advanced", then "Proceed to localhost"). Without that, the page cannot move to the other entry point when its own entry point stops. Use `localhost`, not `127.0.0.1`: the session cookie belongs to one host name.
+
+The page starts with its own entry point. When that entry point does not answer, the page moves its API calls and its live connection to the other entry point. When one server stops, nginx sends the requests to the other server.
+
+The API allows 120 requests per minute per IP address, 60 per minute per account and 5 logins per minute per IP address. Over a limit, it answers 429 with a `Retry-After` header. To run the server outside Docker with the Vite dev server, set `CORS_ORIGINS=http://localhost:5173`, or the server refuses the live connection.
+
+`.env` stays out of git. Compose stops with an error when `POSTGRES_PASSWORD` or `JWT_SECRET` is missing. The server stops when `JWT_SECRET` has fewer than 32 characters. Stop with `docker compose down -v`.
 
 ## GPS replay
 
