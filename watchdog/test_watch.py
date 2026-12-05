@@ -131,7 +131,6 @@ class WatchdogTest(unittest.TestCase):
         at = datetime.now(timezone.utc) - timedelta(seconds=age_s)
         self.stub.routes["/devices/phone-child-a/latest"] = (200, {"device_id": "phone-child-a", "recorded_at": at.isoformat().replace("+00:00", "Z")})
 
-    # Rule a
     def test_a_restarts_a_service_without_a_healthy_answer_for_over_15_s_once_per_30_s(self):
         self.stub.routes["/worker-1/health"] = (503, {"status": "error"})
         for t in (0, 10, 14):
@@ -189,7 +188,6 @@ class WatchdogTest(unittest.TestCase):
         self.at(16)
         self.assertEqual(self.docker.restarted(), [])
 
-    # Rule b
     def test_b_raises_no_decision_once_per_episode_through_notifier_1_with_the_token(self):
         self.sessions = [(SESSION, CHILD, "phone-child-a", 14.0, 5.0)]
         self.at(0)
@@ -220,7 +218,6 @@ class WatchdogTest(unittest.TestCase):
         self.at(4)
         self.assertEqual(len(self.stub.posts("/n2/internal/monitoring-fault")), 2)
 
-    # Rule c
     def test_c_fresh_cloud_fix_with_a_stale_stored_fix_raises_gps_path_and_restarts_both_adapters(self):
         self.gps_fix(5)
         self.sessions = [(SESSION, CHILD, "phone-child-a", 3.0, 61.0)]
@@ -241,7 +238,6 @@ class WatchdogTest(unittest.TestCase):
         self.assertEqual(self.faults(), [])
         self.assertEqual(self.docker.restarted(), [])
 
-    # Rule d
     def test_d_restarts_both_notifiers_once_per_pending_alert(self):
         self.pending = [("alert-1",)]
         self.at(0)
@@ -254,7 +250,6 @@ class WatchdogTest(unittest.TestCase):
         self.at(122)
         self.assertEqual(len(self.docker.restarted()), 4)
 
-    # Errors
     def test_survives_a_database_error_and_still_checks_health(self):
         self.db_error = RuntimeError("db down")
         self.stub.routes["/worker-1/health"] = (503, {})
