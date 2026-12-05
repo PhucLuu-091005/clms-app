@@ -1,4 +1,4 @@
-import type { ApiError, Child, Credentials, Parent } from "@clms/shared";
+import type { Alert, ApiError, Area, AreaConfig, Child, ChildStatus, Credentials, MonitoringState, Parent } from "@clms/shared";
 
 export class ApiFailure extends Error {
   constructor(
@@ -18,6 +18,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`/api${path}`, {
     ...init,
     headers: init.body ? { "Content-Type": "application/json" } : undefined,
+    // SEC-3: a hung server turns into the outage message after 5 s instead of a page that waits forever.
+    signal: AbortSignal.timeout(5000),
   });
   if (res.status === 204) return undefined as T;
   const body = await res.json().catch(() => undefined);
@@ -42,6 +44,15 @@ export const api = {
     request<Child>("/children", { method: "POST", body: JSON.stringify({ name }) }),
   linkDevice: (childId: string, external_id: string) =>
     request<Child>(`/children/${childId}/device`, { method: "PUT", body: JSON.stringify({ external_id }) }),
+  area: (childId: string) => request<AreaConfig>(`/children/${childId}/area`),
+  saveArea: (childId: string, area: Area) =>
+    request<AreaConfig>(`/children/${childId}/area`, { method: "PUT", body: JSON.stringify(area) }),
+  monitoring: (childId: string) => request<MonitoringState>(`/children/${childId}/monitoring`),
+  setMonitoring: (childId: string, enabled: boolean) =>
+    request<MonitoringState>(`/children/${childId}/monitoring`, { method: "PUT", body: JSON.stringify({ enabled }) }),
+  status: (childId: string) => request<ChildStatus>(`/children/${childId}/status`),
+  alerts: (childId: string) => request<Alert[]>(`/children/${childId}/alerts`),
+  ack: (alertId: string) => request<Alert>(`/alerts/${alertId}/ack`, { method: "POST" }),
 };
 
 export const OUTAGE = "Hệ thống tạm gián đoạn, thử lại sau";
