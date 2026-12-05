@@ -90,9 +90,7 @@ export async function saveArea(pool: pg.Pool, childId: string, area: Area) {
     client.release();
     return { config_version: rows[0].version as number, area };
   } catch (err) {
-    // The save error is the one to report; a ROLLBACK on a lost connection fails too.
-    await client.query("ROLLBACK").catch(() => {});
-    // true destroys the client: its connection state is unknown after a failure.
+    // No ROLLBACK: after a query timeout it would wait behind the hung COMMIT; closing the connection rolls back.
     client.release(true);
     throw err;
   }

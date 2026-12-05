@@ -22,7 +22,7 @@ describe.skipIf(!testDatabaseUrl)("migrate", () => {
   afterAll(() => db.drop());
 
   it("creates every table on an empty database", async () => {
-    expect(await migrate(client)).toEqual(["001_init.sql", "002_rate_limits.sql"]);
+    expect(await migrate(client)).toEqual(["001_init.sql", "002_rate_limits.sql", "003_rate_limits_unlogged.sql"]);
     const { rows } = await client.query(
       "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename",
     );
@@ -32,17 +32,19 @@ describe.skipIf(!testDatabaseUrl)("migrate", () => {
   it("applies nothing on a second run", async () => {
     expect(await migrate(client)).toEqual([]);
     const { rows } = await client.query("SELECT version FROM schema_migrations ORDER BY version");
-    expect(rows).toEqual([{ version: "001_init.sql" }, { version: "002_rate_limits.sql" }]);
+    expect(rows).toEqual([{ version: "001_init.sql" }, { version: "002_rate_limits.sql" }, { version: "003_rate_limits_unlogged.sql" }]);
   });
 
-  it("gives every table a primary key and keeps all tables logged for replication", async () => {
+  it("gives every table a primary key and keeps all tables but rate_limits logged for replication", async () => {
     const { rows } = await client.query(`
       SELECT c.relname, c.relpersistence,
              EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'p') AS has_pk
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = 'public' AND c.relkind = 'r'`);
     expect(rows).toHaveLength(TABLES.length);
-    for (const row of rows) expect(row, row.relname).toMatchObject({ relpersistence: "p", has_pk: true });
+    for (const row of rows) {
+      expect(row, row.relname).toMatchObject({ relpersistence: row.relname === "rate_limits" ? "u" : "p", has_pk: true });
+    }
   });
 
   it("rolls back a failing migration file as a whole", async () => {

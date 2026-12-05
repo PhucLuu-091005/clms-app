@@ -268,17 +268,22 @@ describe("error mapping", () => {
   const throwing = (err: unknown) => ({ query: async () => Promise.reject(err) });
   const withCode = (message: string, code: string) => Object.assign(new Error(message), { code });
 
+  // D8-4: a write that the database received but did not answer may have committed on the primary.
+  const UNCHANGED = "The database is unavailable. Nothing changed.";
+  const UNCONFIRMED = "The database did not confirm the change. Reload to see the current state.";
   it.each([
-    ["connection refused", withCode("connect ECONNREFUSED 10.0.0.1:5432", "ECONNREFUSED")],
-    ["pool connect timeout", new Error("timeout exceeded when trying to connect")],
-    ["query timeout", new Error("Query read timeout")],
-    ["connection lost", new Error("Connection terminated unexpectedly")],
-    ["admin shutdown", withCode("terminating connection due to administrator command", "57P01")],
-    ["read-only replica", withCode("cannot execute INSERT in a read-only transaction", "25006")],
-  ])("answers 503 DEGRADED when the database is unavailable (%s)", async (_label, err) => {
+    ["connection refused", withCode("connect ECONNREFUSED 10.0.0.1:5432", "ECONNREFUSED"), UNCHANGED],
+    ["pool connect timeout", new Error("timeout exceeded when trying to connect"), UNCHANGED],
+    ["connect timeout", new Error("Connection terminated due to connection timeout"), UNCHANGED],
+    ["query timeout", new Error("Query read timeout"), UNCONFIRMED],
+    ["connection lost", new Error("Connection terminated unexpectedly"), UNCONFIRMED],
+    ["admin shutdown", withCode("terminating connection due to administrator command", "57P01"), UNCONFIRMED],
+    ["crash shutdown", withCode("terminating connection due to crash of another server process", "57P02"), UNCONFIRMED],
+    ["read-only replica", withCode("cannot execute INSERT in a read-only transaction", "25006"), UNCHANGED],
+  ])("answers 503 DEGRADED when the database is unavailable (%s)", async (_label, err, message) => {
     const { status, text } = await loginWith(throwing(err));
     expect(status).toBe(503);
-    expect(JSON.parse(text)).toMatchObject({ code: "DEGRADED" });
+    expect(JSON.parse(text)).toEqual({ code: "DEGRADED", message });
   });
 
   it.each([

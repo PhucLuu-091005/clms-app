@@ -39,6 +39,14 @@ describe("GET /health", () => {
   });
 });
 
+describe.skipIf(!testDatabaseUrl)("createPool", () => {
+  it("names its connections clms-api", async () => {
+    const pool = createPool(testDatabaseUrl!);
+    closers.push(() => pool.end());
+    expect((await pool.query("SELECT current_setting('application_name') AS app")).rows[0].app).toBe("clms-api");
+  });
+});
+
 describe("process lifecycle", () => {
   it("exits 0 on SIGTERM", async () => {
     const child = spawn(process.execPath, [fileURLToPath(new URL("./index.ts", import.meta.url))], {

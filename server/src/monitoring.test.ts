@@ -160,6 +160,82 @@ describe.skipIf(!testDatabaseUrl)("monitoring API", () => {
     expect((await sessions(child)).filter((x) => x.open)).toHaveLength(1);
   });
 
+  // B8 D8-4: with both replicas down a COMMIT waits for ever; the client's query_timeout must give the answer in <= 3 s.
+  it("a COMMIT that does not answer gives 503 DEGRADED within 3 s and does not say nothing changed", async () => {
+    const child = await addChild();
+    await put(child, { enabled: true });
+    const hangingCommit = {
+      query: pool.query.bind(pool),
+      connect: async () => {
+        const c = new pg.Client({ connectionString: db.url, query_timeout: 2000 });
+        await c.connect();
+        const run = c.query.bind(c) as (...a: unknown[]) => Promise<unknown>;
+        c.query = ((text: unknown, ...rest: unknown[]) => run(text === "COMMIT" ? "SELECT pg_sleep(10)" : text, ...rest)) as typeof c.query;
+        (c as unknown as { release: (destroy?: boolean) => void }).release = () => void c.end();
+        return c;
+      },
+    } as unknown as pg.Pool;
+    const { s: srv, url } = await listen(hangingCommit);
+    const started = performance.now();
+    const res = await call("PUT", `/children/${child}/monitoring`, cookieA, { enabled: false }, undefined, url);
+    const elapsed = performance.now() - started;
+    srv.close();
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ code: "DEGRADED", message: "The database did not confirm the change. Reload to see the current state." });
+    expect(elapsed).toBeLessThan(3000);
+  });
+
+  it.each([
+    ["a query timeout", new Error("Query read timeout")],
+    ["a lost connection", new Error("Connection terminated unexpectedly")],
+    ["an admin shutdown", Object.assign(new Error("terminating connection due to administrator command"), { code: "57P01" })],
+    ["a crash shutdown", Object.assign(new Error("terminating connection due to crash of another server process"), { code: "57P02" })],
+  ])("a read that fails on %s says nothing changed", async (_label, err) => {
+    const child = await addChild();
+    const fails = {
+      query: (text: unknown, ...rest: unknown[]) =>
+        String(text).startsWith("SELECT EXISTS") ? Promise.reject(err) : (pool.query as (...a: unknown[]) => unknown)(text, ...rest),
+      connect: pool.connect.bind(pool),
+    } as unknown as pg.Pool;
+    const { s: srv, url } = await listen(fails);
+    const res = await call("GET", `/children/${child}/monitoring`, cookieA, undefined, undefined, url);
+    srv.close();
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ code: "DEGRADED", message: "The database is unavailable. Nothing changed." });
+  });
+
+  // B8 R7: a stop that does not see a pending, unconfirmed start must not answer 200 "off" while the start lands.
+  it("a request behind a pending write waits and answers 503, not a wrong 200", async () => {
+    const child = await addChild();
+    const hangingCommit = {
+      query: pool.query.bind(pool),
+      connect: async () => {
+        const c = new pg.Client({ connectionString: db.url, query_timeout: 2000 });
+        await c.connect();
+        const run = c.query.bind(c) as (...a: unknown[]) => Promise<unknown>;
+        c.query = ((text: unknown, ...rest: unknown[]) => run(text === "COMMIT" ? "SELECT pg_sleep(4)" : text, ...rest)) as typeof c.query;
+        (c as unknown as { release: (destroy?: boolean) => void }).release = () => void c.end();
+        return c;
+      },
+    } as unknown as pg.Pool;
+    const timeouts = new pg.Pool({ connectionString: db.url, query_timeout: 2000 });
+    timeouts.on("error", () => {});
+    const a = await listen(hangingCommit);
+    const b = await listen(timeouts);
+    const start = call("PUT", `/children/${child}/monitoring`, cookieA, { enabled: true }, undefined, a.url);
+    await new Promise((r) => setTimeout(r, 300));
+    const stop = await call("PUT", `/children/${child}/monitoring`, cookieA, { enabled: false }, undefined, b.url);
+    expect((await start).status).toBe(503);
+    a.s.close();
+    b.s.close();
+    await timeouts.end();
+    // The given-up backends still sleep or wait for the lock; the D5-10 tests below count lock waiters.
+    await pool.query(
+      "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND (query = 'SELECT pg_sleep(4)' OR wait_event_type = 'Lock')",
+    );
+    expect(stop.status).toBe(503);
+  });
+
   it("AC3: the state survives a new app on a new pool", async () => {
     const child = await addChild();
     await put(child, { enabled: true });

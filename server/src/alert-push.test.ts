@@ -12,6 +12,23 @@ import { freshDatabase, NO_LIMITS, testDatabaseUrl } from "./db/test-db.js";
 const SECRET = "test-secret-test-secret-test-secret-0123";
 const CHILD_A = "00000000-0000-4000-8000-0000000000a2";
 
+describe("alert push listener", () => {
+  it("connects with a 2 s timeout and TCP keepalive after 10 s idle", async () => {
+    const Real = pg.Client;
+    const created = vi.spyOn(pg, "Client").mockImplementation(function (config?: string | pg.ClientConfig) {
+      return new Real(config);
+    });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const push = startAlertPush("postgres://x:x@127.0.0.1:1/x", {} as pg.Pool, {} as ReturnType<typeof createRealtime>, 60_000);
+    await push.close();
+    expect(created).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionTimeoutMillis: 2000, keepAlive: true, keepAliveInitialDelayMillis: 10_000 }),
+    );
+    created.mockRestore();
+    error.mockRestore();
+  });
+});
+
 describe.skipIf(!testDatabaseUrl)("alert push (CM-67)", () => {
   let db: Awaited<ReturnType<typeof freshDatabase>>;
   let pool: pg.Pool;
