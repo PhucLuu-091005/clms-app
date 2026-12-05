@@ -278,6 +278,7 @@ describe("error mapping", () => {
     ["query timeout", new Error("Query read timeout"), UNCONFIRMED],
     ["connection lost", new Error("Connection terminated unexpectedly"), UNCONFIRMED],
     ["admin shutdown", withCode("terminating connection due to administrator command", "57P01"), UNCONFIRMED],
+    ["crash shutdown", withCode("terminating connection due to crash of another server process", "57P02"), UNCONFIRMED],
     ["read-only replica", withCode("cannot execute INSERT in a read-only transaction", "25006"), UNCHANGED],
   ])("answers 503 DEGRADED when the database is unavailable (%s)", async (_label, err, message) => {
     const { status, text } = await loginWith(throwing(err));
