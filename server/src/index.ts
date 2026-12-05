@@ -59,9 +59,14 @@ export function createApp(
   app.use((_req, res) => fail(res, 404, "NOT_FOUND", "No such route"));
   // Express treats a handler as an error handler only when it declares 4 parameters.
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  app.use(((err, _req, res, _next) => {
+  app.use(((err, req, res, _next) => {
     if (err.type && err.status < 500) return fail(res, 400, "VALIDATION", err.message);
-    if (dbUnavailable(err)) return fail(res, 503, "DEGRADED", "The database is unavailable. Nothing changed.");
+    if (dbUnavailable(err)) {
+      if (req.method !== "GET" && unconfirmed(err)) {
+        return fail(res, 503, "DEGRADED", "The database did not confirm the change. Reload to see the current state.");
+      }
+      return fail(res, 503, "DEGRADED", "The database is unavailable. Nothing changed.");
+    }
     console.error(err);
     fail(res, 500, "INTERNAL", "Internal error");
   }) as express.ErrorRequestHandler);
@@ -77,9 +82,16 @@ function dbUnavailable(err: { code?: unknown; message?: unknown }): boolean {
   );
 }
 
+// D8-4: the database got the statement but did not answer, so a COMMIT may have landed on the primary
+// (a sync wait with no replica, or a failover in the middle of it). The other errors come before any change.
+function unconfirmed(err: { code?: unknown; message?: unknown }): boolean {
+  return /^57P0[12]$/.test(String(err.code ?? "")) || /Query read timeout|Connection terminated unexpectedly/.test(String(err.message ?? ""));
+}
+
 // query_timeout covers a hung DB; connectionTimeoutMillis alone covers only connect and pool wait.
+// The worker frees a commit of this name that still waits for a lost replica after the 503 (D8-5).
 export function createPool(connectionString: string): pg.Pool {
-  return new pg.Pool({ connectionString, connectionTimeoutMillis: 2000, query_timeout: 2000 });
+  return new pg.Pool({ connectionString, application_name: "clms-api", connectionTimeoutMillis: 2000, query_timeout: 2000 });
 }
 
 export function startServer(

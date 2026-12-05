@@ -34,19 +34,99 @@ x-lb: &lb
     timeout: 3s
     retries: 12
 
+x-patroni-env: &patroni-env
+  PATRONI_SUPERUSER_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+  PATRONI_REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:?set REPLICATION_PASSWORD in .env}
+  PATRONI_RESTAPI_USERNAME: patroni
+  PATRONI_RESTAPI_PASSWORD: ${REPLICATION_PASSWORD:?set REPLICATION_PASSWORD in .env}
+
+# CM-70: one Patroni node of three (db/patroni.yml); no host port for any database part.
+x-db-node: &db-node
+  build: { context: db }
+  depends_on: { etcd: { condition: service_healthy } }
+  restart: unless-stopped
+  # Patroni runs as PID 1 and starts postgres; init reaps the children it leaves.
+  init: true
+  healthcheck:
+    test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8008/health', timeout=2)"]
+    interval: 3s
+    timeout: 3s
+    retries: 40
+    start_period: 60s
+
 services:
-  db:
-    image: postgres:16
-    environment:
-      POSTGRES_USER: clms
-      POSTGRES_DB: clms
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
-    volumes: [dbdata:/var/lib/postgresql/data]
+  # D8-1: the single etcd only elects the leader; with it down, failsafe mode keeps the primary writing.
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.17
+    command:
+      - etcd
+      - --name=etcd
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd:2380
+      - --initial-cluster=etcd=http://etcd:2380
+    volumes: [etcddata:/etcd-data]
+    restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U clms -d clms"]
+      test: ["CMD", "etcdctl", "endpoint", "health"]
       interval: 3s
       timeout: 3s
       retries: 20
+
+  db-1:
+    <<: *db-node
+    environment:
+      <<: *patroni-env
+      PATRONI_NAME: db-1
+      PATRONI_RESTAPI_CONNECT_ADDRESS: db-1:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: db-1:5432
+    volumes: [db1data:/var/lib/postgresql/data]
+
+  db-2:
+    <<: *db-node
+    environment:
+      <<: *patroni-env
+      PATRONI_NAME: db-2
+      PATRONI_RESTAPI_CONNECT_ADDRESS: db-2:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: db-2:5432
+    volumes: [db2data:/var/lib/postgresql/data]
+
+  db-3:
+    <<: *db-node
+    environment:
+      <<: *patroni-env
+      PATRONI_NAME: db-3
+      PATRONI_RESTAPI_CONNECT_ADDRESS: db-3:8008
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: db-3:5432
+    volumes: [db3data:/var/lib/postgresql/data]
+
+  # HAProxy sends 5432 to the Patroni leader, so every client keeps DATABASE_URL @db:5432.
+  db:
+    build: { context: db }
+    command: ["haproxy", "-W", "-db", "-f", "/etc/clms-db/haproxy.cfg"]
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    depends_on: [db-1, db-2, db-3]
+    restart: unless-stopped
+    # D8-11: healthy only once a leader answers and holds the clms database, so migrate never races the bootstrap.
+    healthcheck:
+      test: ["CMD-SHELL", "psql -h 127.0.0.1 -U clms -d clms -tAc 'SELECT 1' >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  # On demand: scripts/db-backup.sh and scripts/db-restore.sh run pg_dump and pg_restore here.
+  pgtools:
+    build: { context: db }
+    profiles: [tools]
+    command: ["psql"]
+    environment:
+      PGHOST: db
+      PGUSER: clms
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    depends_on: { db: { condition: service_healthy } }
 
   migrate:
     <<: *server
@@ -184,4 +264,7 @@ services:
       LB2_HTTPS_PORT: ${LB2_HTTPS_PORT:-18444}
 
 volumes:
-  dbdata:
+  etcddata:
+  db1data:
+  db2data:
+  db3data:
