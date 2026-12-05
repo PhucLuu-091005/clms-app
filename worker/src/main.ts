@@ -30,22 +30,27 @@ export function databasePool(applicationName: "clms-worker" | "clms-notifier"): 
 }
 
 // D8-5: with both replicas down a commit waits for ever, and statement_timeout cannot end that wait (Postgres stops
-// the statement timer before it commits); the waiting backend also keeps its row locks. A cancel ends the wait and
-// the commit stays on the primary. Worker and notifier: after 1 s, so the commit returns before query_timeout and
-// the child stays monitored. API: after 2.5 s, when its client already answered 503 (D8-4), to free the locks.
+// the statement timer before it commits). The waiting backend keeps its row locks, and a transaction that notifies
+// keeps Postgres's single notify lock, so the other child's decision fails on lock_timeout. A cancel ends the wait
+// and the commit stays on the primary. Worker and notifier: at once when no replica streams (the wait cannot end),
+// else after 1 s. API: after 2.5 s, when its client already answered 503 (D8-4), to free the locks.
 const RELEASE_SYNC_WAITS = `
   SELECT count(pg_cancel_backend(pid)) FROM pg_stat_activity
-  WHERE wait_event = 'SyncRep' AND application_name IN ('clms-worker', 'clms-notifier', 'clms-api')
-    AND clock_timestamp() - query_start > CASE application_name WHEN 'clms-api' THEN interval '2500 ms' ELSE interval '1 s' END`;
+  WHERE wait_event = 'SyncRep' AND application_name = ANY($1) AND CASE application_name
+    WHEN 'clms-api' THEN clock_timestamp() - query_start > interval '2500 ms'
+    ELSE clock_timestamp() - query_start > interval '1 s' OR NOT EXISTS (SELECT 1 FROM pg_stat_replication WHERE state = 'streaming')
+  END`;
 
-// The main loop already reports a database that does not answer, so a failed run here stays silent.
-export const startSyncRelease = (pool: pg.Pool) => startLoop(() => pool.query(RELEASE_SYNC_WAITS).then(() => {}, () => {}), 250);
+// Each process cancels only the names it is given, so two processes never cancel one backend twice: a second cancel
+// could hit that backend's next statement. The main loop already reports a database that does not answer.
+export const startSyncRelease = (pool: pg.Pool, names: string[]) =>
+  startLoop(() => pool.query(RELEASE_SYNC_WAITS, [names]).then(() => {}, () => {}), 100);
 
 export const healthy = (loop: { lastOk(): number }) => Date.now() - loop.lastOk() <= HEALTH_MAX_AGE_MS;
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const pool = databasePool("clms-worker");
-  const syncRelease = startSyncRelease(pool);
+  const syncRelease = startSyncRelease(pool, ["clms-worker", "clms-api"]);
   const workerId = process.env.WORKER_ID ?? hostname();
   const areaCheck = createAreaCheck({
     // Only probe events reach here; a check's own events are stored with its decision.
