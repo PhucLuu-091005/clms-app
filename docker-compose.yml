@@ -52,6 +52,7 @@ x-db-node: &db-node
     interval: 3s
     timeout: 3s
     retries: 40
+    start_period: 60s
 
 services:
   # D8-1: the single etcd only elects the leader; with it down, failsafe mode keeps the primary writing.

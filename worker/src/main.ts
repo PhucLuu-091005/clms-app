@@ -31,14 +31,16 @@ export function databasePool(applicationName: "clms-worker" | "clms-notifier"): 
 
 // D8-5: with both replicas down a commit waits for ever, and statement_timeout cannot end that wait (Postgres stops
 // the statement timer before it commits). The waiting backend keeps its row locks, and a transaction that notifies
-// keeps Postgres's single notify lock, so the other child's decision fails on lock_timeout. A cancel ends the wait
-// and the commit stays on the primary. Worker and notifier: at once when no replica streams (the wait cannot end),
-// else after 1 s. API: after 2.5 s, when its client already answered 503 (D8-4), to free the locks.
+// keeps Postgres's single notify lock. A cancel ends the wait and the commit stays on the primary alone.
+// Worker and notifier: at once when no replica streams, else after 400 ms, so a second notifying commit waits less
+// than lock_timeout (1 s) and the other child's decision still lands. Such a commit has no majority: a leader loss at
+// that moment loses it, and the next cycle writes it again. API: after 2.1 s, just after its 503 (D8-4), only to free
+// its locks, so API commits that answer 200 always have a majority.
 const RELEASE_SYNC_WAITS = `
   SELECT count(pg_cancel_backend(pid)) FROM pg_stat_activity
   WHERE wait_event = 'SyncRep' AND application_name = ANY($1) AND CASE application_name
-    WHEN 'clms-api' THEN clock_timestamp() - query_start > interval '2500 ms'
-    ELSE clock_timestamp() - query_start > interval '1 s' OR NOT EXISTS (SELECT 1 FROM pg_stat_replication WHERE state = 'streaming')
+    WHEN 'clms-api' THEN clock_timestamp() - query_start > interval '2100 ms'
+    ELSE clock_timestamp() - query_start > interval '400 ms' OR NOT EXISTS (SELECT 1 FROM pg_stat_replication WHERE state = 'streaming')
   END`;
 
 // Each process cancels only the names it is given, so two processes never cancel one backend twice: a second cancel
