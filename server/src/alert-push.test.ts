@@ -3,6 +3,7 @@ import pg from "pg";
 import { io as connect, type Socket } from "socket.io-client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { startAlertPush } from "./alert-push.ts";
+import { loadStatus } from "./status.ts";
 import { createApp } from "./index.js";
 import { createRealtime } from "./realtime.ts";
 import { migrate, seed } from "./db/migrate.js";
@@ -25,7 +26,7 @@ describe.skipIf(!testDatabaseUrl)("alert push (CM-67)", () => {
   const listener = () =>
     vi.waitFor(async () => {
       const { rows } = await pool.query(
-        "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND query = 'LISTEN alert_push' AND state = 'idle'",
+        "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND query = 'LISTEN alert_push; LISTEN child_status' AND state = 'idle'",
       );
       expect(rows).toHaveLength(1);
       return rows[0].pid as number;
@@ -74,7 +75,12 @@ describe.skipIf(!testDatabaseUrl)("alert push (CM-67)", () => {
     const cookie = res.headers.get("set-cookie")!.split(";")[0]!;
     const socket = connect(base, { extraHeaders: { cookie }, transports: ["websocket"], reconnection: false });
     sockets.push(socket);
-    const got = { new: [] as Array<{ id: string; status: string }>, updated: [] as Array<{ id: string; status: string }> };
+    const got = {
+      new: [] as Array<{ id: string; status: string }>,
+      updated: [] as Array<{ id: string; status: string }>,
+      status: [] as Array<Record<string, unknown>>,
+    };
+    socket.on("child:status", (s) => got.status.push(s));
     socket.on("alert:new", (alert, delivered) => {
       got.new.push(alert);
       if (ack) delivered();
@@ -119,6 +125,18 @@ describe.skipIf(!testDatabaseUrl)("alert push (CM-67)", () => {
     await notify();
     await vi.waitFor(() => expect(a.new).toHaveLength(2));
     expect((await status()).status).toBe("PENDING");
+  });
+
+  it("D6-1: a child_status notify emits child:status with the GET status to the owner only", async () => {
+    const a = await open("parent.a@clms.test", true);
+    const b = await open("parent.b@clms.test", true);
+    await pool.query("SELECT pg_notify('child_status', $1)", [CHILD_A]);
+    await vi.waitFor(() => expect(a.status).toHaveLength(1));
+    await settle();
+    expect(a.status[0]).toEqual({ ...(await loadStatus(pool, CHILD_A)), child_id: CHILD_A });
+    expect(a.status[0]).toMatchObject({ monitoring_enabled: true, decision: null, reason: "NO_AREA" });
+    expect(b.status).toEqual([]);
+    expect(a.new).toEqual([]);
   });
 
   it("D4-7: the listener reconnects after its connection is lost", async () => {

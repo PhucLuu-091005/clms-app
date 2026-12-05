@@ -114,6 +114,8 @@ export async function writeDecision(client: pg.ClientBase, w: DecisionWrite): Pr
       );
     }
     await insertFaults(client, w.events, decisionId);
+    // Postgres delivers a NOTIFY only on COMMIT, so a refused or rolled-back decision pushes no status (D6-1).
+    await client.query("SELECT pg_notify('child_status', $1)", [w.childId]);
     await client.query("COMMIT");
     return decisionId;
   } catch (err) {
