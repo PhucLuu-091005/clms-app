@@ -16,7 +16,7 @@ test(".env is ignored and .env.example is tracked", () => {
 test("compose reads each secret from .env and holds no literal value", () => {
   const compose = read("docker-compose.yml");
   const withoutRefs = compose.replace(/\$\{[^}]*\}/g, "");
-  for (const name of ["POSTGRES_PASSWORD", "JWT_SECRET", "INTERNAL_TOKEN"]) {
+  for (const name of ["POSTGRES_PASSWORD", "JWT_SECRET", "INTERNAL_TOKEN", "REPLICATION_PASSWORD"]) {
     assert.match(compose, new RegExp(`\\$\\{${name}:\\?[^}]*\\}`));
     assert.doesNotMatch(withoutRefs, new RegExp(`${name}[:=][ \\t]*\\S`));
   }
@@ -24,7 +24,7 @@ test("compose reads each secret from .env and holds no literal value", () => {
 
 test(".env.example defines every required variable", () => {
   const example = read(".env.example");
-  for (const name of ["POSTGRES_PASSWORD", "JWT_SECRET", "INTERNAL_TOKEN", "LB1_HTTP_PORT", "LB1_HTTPS_PORT", "LB2_HTTP_PORT", "LB2_HTTPS_PORT"]) {
+  for (const name of ["POSTGRES_PASSWORD", "JWT_SECRET", "INTERNAL_TOKEN", "REPLICATION_PASSWORD", "LB1_HTTP_PORT", "LB1_HTTPS_PORT", "LB2_HTTP_PORT", "LB2_HTTPS_PORT"]) {
     assert.match(example, new RegExp(`^${name}=`, "m"));
   }
 });
@@ -116,4 +116,71 @@ test("the page answers carry the CSP with base-uri and form-action, and nosniff"
 // B7-R9: the build bakes the stack's own ports into the page, so a shared tag would mix stacks.
 test("the lb image has no global tag", () => {
   assert.doesNotMatch(read("docker-compose.yml"), /image: clms-lb/);
+});
+
+// CM-70 FT-3 (D8-1): 3 Patroni nodes and an etcd behind HAProxy, so every DATABASE_URL stays @db:5432.
+test("the database is 3 Patroni nodes, etcd and an HAProxy named db, none on a host port", () => {
+  const compose = read("docker-compose.yml");
+  const node = compose.split(/^x-db-node: &db-node\n/m)[1]?.split(/\n\n/)[0] ?? "";
+  assert.match(node, /build: \{ context: db \}/);
+  assert.match(node, /restart: unless-stopped/);
+  assert.match(node, /healthcheck:/);
+  const volumes = new Set();
+  for (const name of ["db-1", "db-2", "db-3"]) {
+    assert.match(service(name) ?? "", /<<: \*db-node/, name);
+    assert.match(service(name), new RegExp(`PATRONI_NAME: ${name}\\b`), name);
+    volumes.add(service(name).match(/volumes: \[(\w+):/)?.[1]);
+  }
+  assert.equal(volumes.size, 3, "one volume per node");
+  assert.match(service("etcd") ?? "", /image: quay\.io\/coreos\/etcd:v3\.5\.\d+/);
+  assert.match(service("db") ?? "", /command: \["haproxy"/);
+  assert.match(service("db"), /restart: unless-stopped/);
+  for (const name of ["etcd", "db-1", "db-2", "db-3", "db", "pgtools"]) assert.doesNotMatch(service(name) ?? "", /ports:/, name);
+  assert.doesNotMatch(node, /ports:/);
+  assert.doesNotMatch(compose, /image: postgres:16/);
+});
+
+// D8-11: migrate and every DB client start only after HAProxy routes to a leader that holds the clms database.
+test("db is healthy only when a query on clms through HAProxy answers", () => {
+  assert.match(service("db"), /psql -h 127\.0\.0\.1 -U clms -d clms/);
+  assert.match(service("migrate"), /db: \{ condition: service_healthy \}/);
+});
+
+test("pgtools runs only on demand and reaches the database through db", () => {
+  const tools = service("pgtools") ?? "";
+  assert.match(tools, /profiles: \[tools\]/);
+  assert.match(tools, /PGHOST: db\b/);
+});
+
+test("HAProxy sends 5432 to the Patroni leader only and survives a dead node", () => {
+  const cfg = read("db/haproxy.cfg");
+  assert.match(cfg, /option httpchk GET \/primary/);
+  assert.match(cfg, /inter 1s fall 2 rise 1/);
+  assert.match(cfg, /on-marked-down shutdown-sessions/);
+  assert.match(cfg, /init-addr none/);
+  assert.match(cfg, /nameserver \w+ 127\.0\.0\.11:53/);
+  assert.match(cfg, /timeout client 1h/);
+  assert.match(cfg, /timeout server 1h/);
+  for (const n of [1, 2, 3]) assert.match(cfg, new RegExp(`server db-${n} db-${n}:5432 check port 8008`));
+});
+
+// D8-2, D8-3: a commit waits for 2 of 3 nodes; failover in ttl; a killed old primary rejoins.
+test("Patroni commits on a majority and keeps the agreed timings", () => {
+  const cfg = read("db/patroni.yml");
+  for (const re of [
+    /synchronous_mode: quorum/,
+    /synchronous_node_count: 1/,
+    /synchronous_mode_strict: true/,
+    /failsafe_mode: true/,
+    /ttl: 20\b/,
+    /loop_wait: 5\b/,
+    /retry_timeout: 5\b/,
+    /use_pg_rewind: true/,
+    /wal_log_hints: "on"/,
+    /client_connection_check_interval: 2s/,
+  ]) assert.match(cfg, re);
+});
+
+test("backups stay out of git", () => {
+  assert.ok(read(".gitignore").split("\n").includes("backups/"));
 });

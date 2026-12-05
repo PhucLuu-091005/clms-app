@@ -1,0 +1,39 @@
+# Per node, compose sets PATRONI_NAME, the connect addresses and the passwords.
+scope: clms
+restapi:
+  listen: 0.0.0.0:8008
+etcd3:
+  hosts: etcd:2379
+bootstrap:
+  dcs:
+    # loop_wait + 2 * retry_timeout must stay <= ttl; a dead leader is replaced in about ttl seconds (AC 60 s).
+    ttl: 20
+    loop_wait: 5
+    retry_timeout: 5
+    # D8-2: each commit waits for the primary and 1 of 2 replicas, so a promoted replica holds every acknowledged commit.
+    synchronous_mode: quorum
+    synchronous_node_count: 1
+    synchronous_mode_strict: true
+    # The single etcd is no write SPOF: a primary that still reaches both replicas keeps running.
+    failsafe_mode: true
+    postgresql:
+      use_pg_rewind: true
+      parameters:
+        wal_log_hints: "on"
+        # Backends of clients that gave up (query_timeout) end instead of filling max_connections.
+        client_connection_check_interval: 2s
+  post_bootstrap: /etc/clms-db/post-bootstrap.sh
+postgresql:
+  listen: 0.0.0.0:5432
+  data_dir: /var/lib/postgresql/data/pgdata
+  bin_dir: /usr/lib/postgresql/16/bin
+  pgpass: /tmp/pgpass
+  authentication:
+    superuser:
+      username: clms
+    replication:
+      username: replicator
+  pg_hba:
+    - local all all trust
+    - host replication replicator all scram-sha-256
+    - host all all all scram-sha-256
