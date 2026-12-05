@@ -66,7 +66,7 @@ PostgreSQL 16 runs on three Patroni nodes (`db-1`, `db-2`, `db-3`) with one `etc
 
 - A commit waits for the leader and at least one of the two replicas (quorum mode). A replica that becomes leader holds every acknowledged commit.
 - When the leader stops, Patroni promotes a replica in about 20 to 30 s. HAProxy closes the old connections, and the clients connect again.
-- When both replicas stop, a write through the API answers 503 `DEGRADED` after 2 s. The database may still hold that change, so the message says to reload. Reads continue. The worker and the notifier cancel a commit that waits longer than 1 s for a replica, so the commit stays on the leader alone and monitoring and alerts continue. They also cancel the wait of an API commit after 2.5 s, after its 503, so it does not keep its row locks.
+- When both replicas stop, a write through the API answers 503 `DEGRADED` after 2 s. The database may still hold that change, so the message says to reload. Reads continue. The worker and the notifier cancel their own commit that waits for a replica (at once when no replica streams, else after 1 s), so the commit stays on the leader alone and monitoring and alerts continue. They also cancel the wait of an API commit after 2.5 s, after its 503, so it does not keep its row locks.
 - When a stopped node starts again, it joins as a replica.
 - When `etcd` stops, the leader keeps writing while it reaches both replicas.
 - `migrate` and every database client start only after `db` is healthy: a `SELECT 1` on `clms` through HAProxy answers.

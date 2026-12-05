@@ -10,7 +10,7 @@ if (token.length < 32) {
   process.exit(2);
 }
 const pool = databasePool("clms-notifier");
-const syncRelease = startSyncRelease(pool);
+const syncRelease = startSyncRelease(pool, ["clms-notifier"]);
 const notifierId = process.env.NOTIFIER_ID ?? hostname();
 const loop = startLoop(createNotifier({ pool, notifierId }).tick, 1000);
 const server = createInternalServer({ pool, token, healthy: () => healthy(loop) }).listen(Number(process.env.PORT ?? 3400));

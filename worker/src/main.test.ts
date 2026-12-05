@@ -47,7 +47,7 @@ describe.skipIf(!testDatabaseUrl)("startSyncRelease (D8-5)", () => {
     admin = new pg.Pool({ connectionString: url, options: "-c synchronous_commit=off" });
     admin.on("error", () => {});
     await vi.waitFor(() => admin.query("CREATE TABLE IF NOT EXISTS t (id int PRIMARY KEY)"), { timeout: 30_000, interval: 300 });
-    release = startSyncRelease(admin);
+    release = startSyncRelease(admin, ["clms-worker", "clms-api"]);
   }, 60_000);
   afterAll(async () => {
     await release?.stop();
@@ -55,15 +55,53 @@ describe.skipIf(!testDatabaseUrl)("startSyncRelease (D8-5)", () => {
     if (container) execFileSync("docker", ["rm", "-f", container]);
   });
 
-  it("lets a worker commit return on the primary alone before query_timeout", async () => {
+  it("lets a worker commit return on the primary alone at once when no replica streams", async () => {
     process.env.DATABASE_URL = url;
     const pool = databasePool("clms-worker");
     try {
       const started = performance.now();
       await pool.query("INSERT INTO t VALUES (1)");
-      expect(performance.now() - started).toBeLessThan(1800);
+      expect(performance.now() - started).toBeLessThan(600);
       expect((await admin.query("SELECT count(*)::int AS n FROM t WHERE id = 1")).rows[0].n).toBe(1);
     } finally {
+      await pool.end();
+    }
+  });
+
+  // A transaction that notifies holds Postgres's notify lock until its commit ends, sync wait included; the two
+  // demo children's decisions commit in parallel, so a long wait makes the second one fail on lock_timeout (1 s).
+  it("lets two notifying worker commits in parallel both succeed", async () => {
+    process.env.DATABASE_URL = url;
+    const pool = databasePool("clms-worker");
+    const decide = async (id: number) => {
+      const c = await pool.connect();
+      try {
+        await c.query("BEGIN");
+        await c.query("INSERT INTO t VALUES ($1)", [id]);
+        await c.query("SELECT pg_notify('child_status', $1)", [String(id)]);
+        await c.query("COMMIT");
+      } finally {
+        c.release();
+      }
+    };
+    try {
+      await Promise.all([decide(10), decide(11), decide(12)]);
+      expect((await admin.query("SELECT count(*)::int AS n FROM t WHERE id IN (10, 11, 12)")).rows[0].n).toBe(3);
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it("leaves the notifier's waits to the notifier", async () => {
+    process.env.DATABASE_URL = url;
+    const pool = databasePool("clms-notifier");
+    const insert = pool.query("INSERT INTO t VALUES (20)").catch(() => {});
+    try {
+      await new Promise((r) => setTimeout(r, 1800));
+      expect(await waiting()).toContain("clms-notifier");
+    } finally {
+      await admin.query("SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE application_name = 'clms-notifier'");
+      await insert;
       await pool.end();
     }
   });
