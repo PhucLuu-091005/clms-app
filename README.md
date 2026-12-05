@@ -60,6 +60,14 @@ The API allows 120 requests per minute per IP address, 60 per minute per account
 
 `.env` stays out of git. Compose stops with an error when `POSTGRES_PASSWORD`, `REPLICATION_PASSWORD`, `JWT_SECRET` or `INTERNAL_TOKEN` is missing. The server stops when `JWT_SECRET` has fewer than 32 characters. Stop with `docker compose down -v`.
 
+## Redundant monitoring
+
+Two workers (`worker-1`, `worker-2`), two GPS adapters (`gps-adapter-1`, `gps-adapter-2`) and two notifiers (`notifier-1`, `notifier-2`) run at the same time. Compose gives each copy a fixed id.
+
+- A worker monitors a child only while it holds that child's lease (15 s). The holder renews the lease every cycle (5 s). Every 1 s, each worker takes a lease that is free or expired and decides for that child at once. When a worker stops, the other worker takes its children within about 16 s. The lease token stops a late write of the old worker, so one episode gives one alert.
+- `GPS_ADAPTER_URLS` lists the adapters. A worker stays on the last adapter that answered. On a network error, an error status or no answer within 700 ms, it asks the next adapter in the same cycle.
+- Each notifier locks the alerts that it sends, so two notifiers never send one alert in the same round.
+
 ## Database cluster
 
 PostgreSQL 16 runs on three Patroni nodes (`db-1`, `db-2`, `db-3`) with one `etcd` that elects the leader. The HAProxy service `db` sends port 5432 to the current leader, so every client uses `@db:5432`. No database part has a host port.
@@ -67,7 +75,7 @@ PostgreSQL 16 runs on three Patroni nodes (`db-1`, `db-2`, `db-3`) with one `etc
 - A commit waits for the leader and at least one of the two replicas (quorum mode). A replica that becomes leader holds every commit that the API acknowledged.
 - The worker and the notifier wait at most 400 ms for a replica. Without an answer, the commit stays on the leader alone. If the leader stops at that moment, that decision or alert update is lost, and the next cycle (5 s) writes it again.
 - When the leader stops, Patroni promotes a replica in about 20 to 30 s. HAProxy closes the old connections, and the clients connect again.
-- When both replicas stop, a write through the API answers 503 `DEGRADED` after 2 s. The database may still hold that change, so the message says to reload. Reads continue. The worker and the notifier end their own commit's wait at once, so monitoring and alerts continue. The worker also ends the wait of an API commit after 2.1 s, just after its 503, so the commit does not keep its row locks. A decision for that child can still fail for one cycle.
+- When both replicas stop, a write through the API answers 503 `DEGRADED` after 2 s. The database may still hold that change, so the message says to reload. Reads continue. Each worker and each notifier ends its own commit's wait at once, so monitoring and alerts continue. Each API server ends the wait of its own commit after 2.1 s, just after its 503, so the commit does not keep its row locks, also while no worker runs. A decision for that child can still fail for one cycle.
 - A replica that hangs (paused, cut off) stops counting after 5 s (`wal_sender_timeout`).
 - When a stopped node starts again, it joins as a replica.
 - When `etcd` stops, the leader keeps writing while it reaches both replicas.

@@ -43,24 +43,63 @@ test("gps-cloud restarts and reads GPS_CLOUD_DEVICES from .env", () => {
   assert.match(service, /GPS_CLOUD_DEVICES: "\$\{GPS_CLOUD_DEVICES:-phone-child-a=data\/exports\/child-a-synthetic\.csv,phone-child-b=data\/exports\/child-b-synthetic\.csv\}"/);
 });
 
-// Only the worker calls the checkers, and they have no login (D2-3).
+// The config as compose resolves it, so anchors and merges count as they run.
+let config;
+const resolved = () =>
+  (config ??= JSON.parse(
+    execFileSync("docker", ["compose", "-p", "clms-config-test", "--env-file", "/dev/null", "config", "--format", "json"], {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, POSTGRES_PASSWORD: "pw", REPLICATION_PASSWORD: "rp", JWT_SECRET: "jwt", INTERNAL_TOKEN: "internal-token" },
+    }),
+  ).services);
+
+const RESTARTABLE = ["worker-1", "worker-2", "notifier-1", "notifier-2", "gps-adapter-1", "gps-adapter-2", "checker-a", "checker-b", "checker-c"];
+
+// Only the worker calls the checkers and the adapters, and the checkers have no login (D2-3).
 // The notifier's watchdog endpoint is for the compose network only (D4-8).
-test("checkers, worker and notifier publish no port and have a healthcheck", () => {
-  const compose = read("docker-compose.yml");
-  for (const name of ["checker-a", "checker-b", "checker-c", "worker", "notifier"]) {
-    const service = compose.split(new RegExp(`^  ${name}:\\n`, "m"))[1].split(/\n\n/)[0];
-    assert.doesNotMatch(service, /^\s+ports:/m, name);
-    assert.match(service, /healthcheck:/, name);
-    assert.match(service, /restart: unless-stopped/, name);
+test("checkers, adapters, workers and notifiers publish no port, have a healthcheck and restart", () => {
+  for (const name of RESTARTABLE) {
+    const s = resolved()[name];
+    assert.ok(s, name);
+    assert.equal(s.ports, undefined, name);
+    assert.ok(s.healthcheck, name);
+    assert.equal(s.restart, "unless-stopped", name);
   }
 });
 
 // A first tick against checkers that are not up yet gives TIMEOUT votes and isolates them for 30 s.
-test("the worker waits for healthy checkers", () => {
-  const service = read("docker-compose.yml").split(/^  worker:\n/m)[1].split(/\n\n/)[0];
-  for (const name of ["checker-a", "checker-b", "checker-c"]) {
-    assert.match(service, new RegExp(`${name}: \\{ condition: service_healthy \\}`), name);
+test("each worker waits for healthy checkers and adapters", () => {
+  for (const name of ["worker-1", "worker-2"]) {
+    for (const dep of ["checker-a", "checker-b", "checker-c", "gps-adapter-1", "gps-adapter-2"]) {
+      assert.equal(resolved()[name].depends_on[dep]?.condition, "service_healthy", `${name} -> ${dep}`);
+    }
   }
+});
+
+// CM-71 FT-2: two of each; a fixed id per replica, so a restarted replica finds its own lease, heartbeat and DB name.
+test("two workers, two GPS adapters and two notifiers, each with a fixed id", () => {
+  const services = resolved();
+  for (const gone of ["worker", "notifier", "gps-adapter"]) assert.equal(services[gone], undefined, gone);
+  for (const n of [1, 2]) {
+    assert.equal(services[`worker-${n}`].environment.WORKER_ID, `worker-${n}`);
+    assert.equal(services[`worker-${n}`].environment.GPS_ADAPTER_URLS, "http://gps-adapter-1:3100,http://gps-adapter-2:3100");
+    assert.equal(services[`worker-${n}`].environment.GPS_ADAPTER_URL, undefined);
+    assert.equal(services[`notifier-${n}`].environment.NOTIFIER_ID, `notifier-${n}`);
+    assert.equal(services[`notifier-${n}`].environment.INTERNAL_TOKEN, "internal-token");
+    assert.equal(services[`server-${n}`].environment.SERVER_ID, `server-${n}`);
+    assert.equal(services[`server-${n}`].environment.JWT_SECRET, "jwt");
+    assert.equal(services[`gps-adapter-${n}`].environment.GPS_CLOUD_URL, "http://gps-cloud:3200");
+  }
+});
+
+// D9-6: the watchdog restarts only labelled containers of its own project.
+test("only the restartable services carry the watchdog label", () => {
+  const labelled = Object.entries(resolved())
+    .filter(([, s]) => s.labels?.["clms.watchdog"] === "restart")
+    .map(([name]) => name)
+    .sort();
+  assert.deepEqual(labelled, [...RESTARTABLE].sort());
 });
 
 const service = (name) => read("docker-compose.yml").split(new RegExp(`^  ${name}:\\n`, "m"))[1]?.split(/\n\n/)[0];

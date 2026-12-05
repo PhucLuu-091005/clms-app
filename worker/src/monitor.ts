@@ -7,8 +7,8 @@ import { writeDecision, type DecisionWrite } from "./outbox.ts";
 // CM-54 §2.
 export const CYCLE_MS = 5000;
 const LEASE_S = 15;
-// The adapter itself answers within 600 ms.
-const ADAPTER_TIMEOUT_MS = 1000;
+// D9-2: the adapter itself answers within 600 ms; a hung first adapter plus the second still fits one cycle.
+const ADAPTER_TIMEOUT_MS = 700;
 
 export interface MonitorOptions {
   pool: pg.Pool;
@@ -52,17 +52,38 @@ const ACQUIRE = `
   WHERE worker_leases.worker_id = EXCLUDED.worker_id OR worker_leases.expires_at <= now()
   RETURNING token`;
 
-export function adapterFetch(baseUrl: string) {
+// Probe query (D9-1): watched children whose lease is free, so a takeover need not wait for the next 5 s tick.
+const UNLEASED = `${WATCHED}
+  AND NOT EXISTS (SELECT 1 FROM worker_leases l WHERE l.child_id = s.child_id AND l.expires_at > now())`;
+
+async function fetchFrom(baseUrl: string, deviceId: string): Promise<unknown> {
+  const res = await fetch(`${baseUrl}/fix/${encodeURIComponent(deviceId)}`, {
+    redirect: "error",
+    signal: AbortSignal.timeout(ADAPTER_TIMEOUT_MS),
+  });
+  if (!res.ok) {
+    await res.body?.cancel();
+    throw new Error(`gps-adapter answered ${res.status}`);
+  }
+  return res.json();
+}
+
+// D9-2: stays on the last adapter that answered; on a failure tries the others in order within the same call.
+export function adapterFetch(baseUrls: string[]) {
+  let current = 0;
   return async (deviceId: string): Promise<unknown> => {
-    const res = await fetch(`${baseUrl}/fix/${encodeURIComponent(deviceId)}`, {
-      redirect: "error",
-      signal: AbortSignal.timeout(ADAPTER_TIMEOUT_MS),
-    });
-    if (!res.ok) {
-      await res.body?.cancel();
-      throw new Error(`gps-adapter answered ${res.status}`);
+    let lastError: unknown;
+    for (let i = 0; i < baseUrls.length; i++) {
+      const index = (current + i) % baseUrls.length;
+      try {
+        const answer = await fetchFrom(baseUrls[index]!, deviceId);
+        current = index;
+        return answer;
+      } catch (err) {
+        lastError = err;
+      }
     }
-    return res.json();
+    throw lastError;
   };
 }
 
@@ -72,6 +93,9 @@ const toCheckArea = (w: Watched): CheckArea =>
     : { kind: "quad", corners: w.quad_lat.map((lat, i) => ({ lat, lon: w.quad_lon[i]! })) as [CheckPoint, CheckPoint, CheckPoint, CheckPoint] };
 
 export function createMonitor({ pool, workerId, areaCheck, fetchFix, now = Date.now }: MonitorOptions) {
+  // Children whose cycle runs now in this worker, so the probe and the tick never decide one child twice at once.
+  const busy = new Set<string>();
+
   async function decide(w: Watched): Promise<Verdict> {
     const last = await pool.query(
       "SELECT lat, lon, recorded_at FROM location_fixes WHERE child_id = $1 ORDER BY recorded_at DESC LIMIT 1",
@@ -88,6 +112,16 @@ export function createMonitor({ pool, workerId, areaCheck, fetchFix, now = Date.
   }
 
   async function cycle(w: Watched): Promise<void> {
+    if (busy.has(w.child_id)) return;
+    busy.add(w.child_id);
+    try {
+      await runCycle(w);
+    } finally {
+      busy.delete(w.child_id);
+    }
+  }
+
+  async function runCycle(w: Watched): Promise<void> {
     const start = performance.now();
     const token: string | undefined = (await pool.query(ACQUIRE, [w.child_id, workerId])).rows[0]?.token;
     if (!token) return;
@@ -116,16 +150,21 @@ export function createMonitor({ pool, workerId, areaCheck, fetchFix, now = Date.
     }
   }
 
+  async function runAll(query: string): Promise<void> {
+    const { rows } = await pool.query<Watched>(query);
+    for (const r of await Promise.allSettled(rows.map(cycle))) {
+      if (r.status === "rejected") console.error("monitor cycle failed:", r.reason);
+    }
+  }
+
   return {
     async tick(): Promise<void> {
       await pool.query(
         "INSERT INTO heartbeats (component) VALUES ($1) ON CONFLICT (component) DO UPDATE SET beat_at = now()",
         [`worker:${workerId}`],
       );
-      const { rows } = await pool.query<Watched>(WATCHED);
-      for (const r of await Promise.allSettled(rows.map(cycle))) {
-        if (r.status === "rejected") console.error("monitor cycle failed:", r.reason);
-      }
+      await runAll(WATCHED);
     },
+    probe: () => runAll(UNLEASED),
   };
 }
