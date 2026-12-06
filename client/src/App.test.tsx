@@ -815,11 +815,16 @@ describe("B6 dashboard", () => {
   });
 
   describe("CM-37 alert banner", () => {
-    it("AC7: an open alert loaded over REST shows after a refresh; only 'Tôi đã biết' hides it", async () => {
-      alertList = [{ ...ALERT }];
+    // CM-77 AC9 (D10-10): the same banner rules hold for a lost signal and a monitoring fault.
+    it.each([
+      ["OUT_OF_AREA", "Ra khỏi vùng an toàn"],
+      ["SIGNAL_LOST", "Mất tín hiệu"],
+      ["MONITORING_FAULT", "Lỗi hệ thống giám sát"],
+    ] as const)("AC7: an open %s alert loaded over REST shows after a refresh; only 'Tôi đã biết' hides it", async (type, label) => {
+      alertList = [{ ...ALERT, type }];
       const user = await openDashboard();
       const banner = await screen.findByRole("list", { name: "Cảnh báo" });
-      expect(banner.textContent).toContain("Ra khỏi vùng an toàn");
+      expect(banner.textContent).toContain(label);
       expect(banner.querySelectorAll("button")).toHaveLength(1);
       await user.keyboard("{Escape}");
       await user.click(document.body);
