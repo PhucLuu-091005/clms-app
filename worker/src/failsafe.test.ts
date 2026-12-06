@@ -60,6 +60,8 @@ function badFixCases(seed: number, perCategory: number): Case[] {
   const pick = <T,>(list: readonly T[]) => list[Math.floor(rnd() * list.length)]!;
   const good = (): Fix => ({ device_id: DEVICE, ...north(CENTRE, between(-200, 200)), recorded_at: iso(NOW - between(0, 59_000)) });
   const ok = (fix: unknown) => ({ status: "OK", fix });
+  // Half of the values lie just past the limit, so a loosened limit lets a case through.
+  const past = (limit: number, nearWidth: number, far: number) => limit + (rnd() < 0.5 ? between(0, nearWidth) : between(nearWidth, far));
   const make: Record<string, () => Omit<Case, "category">> = {
     missingFix: () => ({ response: pick([{ status: "OK" }, ok(null), ok({}), ok("fix"), ok([])]) }),
     missingField: () => {
@@ -72,11 +74,11 @@ function badFixCases(seed: number, perCategory: number): Case[] {
     notANumber: () => ({ response: ok({ ...good(), [pick(["lat", "lon"])]: pick(["10.77", null, true, {}]) }) }),
     outOfRange: () => {
       const [key, limit] = pick([["lat", 90], ["lon", 180]] as const);
-      return { response: ok({ ...good(), [key]: pick([1, -1]) * between(limit + 1e-9, limit * 10) }) };
+      return { response: ok({ ...good(), [key]: pick([1, -1]) * past(limit + 1e-9, 1e-3, limit * 9) }) };
     },
     badTime: () => ({ response: ok({ ...good(), recorded_at: pick(["yesterday", "", 1765015200000, null, "2026-13-45T99:00:00Z"]) }) }),
-    stale: () => ({ response: ok({ ...good(), recorded_at: iso(NOW - between(60_001, 86_400_000)) }) }),
-    future: () => ({ response: ok({ ...good(), recorded_at: iso(NOW + between(5_001, 86_400_000)) }) }),
+    stale: () => ({ response: ok({ ...good(), recorded_at: iso(NOW - past(60_001, 1_000, 86_400_000)) }) }),
+    future: () => ({ response: ok({ ...good(), recorded_at: iso(NOW + past(5_001, 1_000, 86_400_000)) }) }),
     olderThanPrevious: () => {
       const fix = good();
       const previous = { ...fix, recorded_at: iso(Date.parse(fix.recorded_at) + between(1, 30_000)) };
@@ -85,8 +87,9 @@ function badFixCases(seed: number, perCategory: number): Case[] {
     wrongDevice: () => ({ response: ok({ ...good(), device_id: pick(["phone-child-b", "", "phone-child-a ", "phone-child-a2", 42]) }) }),
     jump: () => {
       const fix = good();
-      const seconds = between(1, 50);
-      const previous = { ...fix, ...north(fix, -seconds * between(55.01, 2000)), recorded_at: iso(Date.parse(fix.recorded_at) - seconds * 1000) };
+      // Whole seconds: the ISO times keep milliseconds only, and a cut fraction would lower the speed below the limit.
+      const seconds = Math.ceil(between(1, 50));
+      const previous = { ...fix, ...north(fix, -seconds * past(55.05, 1, 2000)), recorded_at: iso(Date.parse(fix.recorded_at) - seconds * 1000) };
       return { response: ok(fix), previous };
     },
     jumpSameTime: () => {
@@ -131,6 +134,8 @@ const route =
   (req, res) => {
     const point = (req.body as { point?: CheckPoint } | null)?.point;
     const step = (point && plans.get(keyOf(point))?.[checker]) ?? "INSIDE";
+    // Reached only through the shared checker set, whose URLs are fixed: a reset connection stands in for a refused one.
+    if (step === "refused") return void res.socket?.destroy();
     const fault = FAULTS[step];
     return typeof fault === "function" ? fault(req, res) : answer(step)(req, res);
   };
@@ -145,33 +150,44 @@ beforeAll(async () => {
 });
 afterAll(() => Promise.all(Object.values(stubs).map((s) => s.close())));
 
-// The worker's decide(): gate the fix, then split, vote and run the fault manager (monitor.ts).
-async function decide(c: Case, index: number) {
+// The worker's decide(): gate the fix, then split, vote and run the fault manager (monitor.ts). Without `shared`, each
+// case gets a fresh checker set, so every fault kind reaches the splitter; `shared` keeps fault counts between cases.
+async function decide(c: Case, index: number, shared?: ReturnType<typeof createAreaCheck>) {
   const gate = gateFix(c.response, { deviceId: DEVICE, now: NOW, previous: c.previous });
-  if (!gate.ok) return gate.decision.result;
+  if (!gate.ok) return { result: gate.decision.result, votes: null };
   // A point of its own per case, about 1 cm apart: all inside the 300 m area.
   const point = c.plan ? { lat: CENTRE.lat + index * 1e-7, lon: CENTRE.lon } : { lat: gate.fix.lat, lon: gate.fix.lon };
   if (c.plan) plans.set(keyOf(point), c.plan);
   const urls = Object.fromEntries(LETTERS.map((l) => [l, c.plan?.[l] === "refused" ? refusedUrl : stubs[l].url])) as Record<Checker, string>;
-  return (await createAreaCheck({ urls }).check(point, AREA)).result;
+  const { result, votes } = await (shared ?? createAreaCheck({ urls })).check(point, AREA);
+  return { result, votes };
 }
+
+async function runAll(cases: Case[], first: number, shared?: ReturnType<typeof createAreaCheck>) {
+  const decisions: Awaited<ReturnType<typeof decide>>[] = [];
+  // Batches keep the run near 3 s: a timeout case waits the full 200 ms.
+  for (let i = 0; i < cases.length; i += 100) {
+    decisions.push(...(await Promise.all(cases.slice(i, i + 100).map((c, j) => decide(c, first + i + j, shared)))));
+  }
+  return decisions;
+}
+
+const leaks = (cases: Case[], decisions: { result: string }[]) =>
+  cases.flatMap((c, i) => (decisions[i]!.result === "UNKNOWN" ? [] : [`${c.category} #${i}: ${decisions[i]!.result} ${JSON.stringify(c)}`]));
 
 describe("CM-76 fail-safe suite", () => {
   it("the harness gives INSIDE for a good fix with a majority, so the suite cannot pass by accident", async () => {
     const response = { status: "OK", fix: { device_id: DEVICE, ...CENTRE, recorded_at: iso(NOW - 1000) } };
-    expect(await decide({ category: "control", response }, 900_001)).toBe("INSIDE");
-    expect(await decide({ category: "control", response, plan: { B: "timeout" } }, 900_002)).toBe("INSIDE");
-    expect(await decide({ category: "control", response, plan: { C: "refused" } }, 900_003)).toBe("INSIDE");
+    expect((await decide({ category: "control", response }, 900_001)).result).toBe("INSIDE");
+    expect((await decide({ category: "control", response, plan: { B: "timeout" } }, 900_002)).result).toBe("INSIDE");
+    expect((await decide({ category: "control", response, plan: { C: "refused" } }, 900_003)).result).toBe("INSIDE");
   });
 
   it("gives UNKNOWN, never INSIDE, in each of at least 1000 bad-data and faulty-checker cases", async () => {
     const cases = [...badFixCases(76, 30), ...checkerFaultCases()];
     expect(cases.length).toBeGreaterThanOrEqual(1000);
-    const results: string[] = [];
-    // Batches keep the run near 3 s: a timeout case waits the full 200 ms.
-    for (let i = 0; i < cases.length; i += 100) {
-      results.push(...(await Promise.all(cases.slice(i, i + 100).map((c, j) => decide(c, i + j)))));
-    }
+    const decisions = await runAll(cases, 0);
+    const results = decisions.map((d) => d.result);
     const counts = new Map<string, Record<string, number>>();
     cases.forEach((c, i) => {
       const row = counts.get(c.category) ?? {};
@@ -184,7 +200,15 @@ describe("CM-76 fail-safe suite", () => {
         ...[...counts].map(([category, row]) => `  ${category.padEnd(18)} ${JSON.stringify(row)}`),
       ].join("\n"),
     );
-    const leaks = cases.flatMap((c, i) => (results[i] === "UNKNOWN" ? [] : [`${c.category} #${i}: ${results[i]} ${JSON.stringify(c)}`]));
-    expect(leaks).toEqual([]);
+    expect(leaks(cases, decisions)).toEqual([]);
+  }, 60_000);
+
+  it("gives UNKNOWN in every faulty-checker case on one shared checker set, where repeated faults isolate checkers", async () => {
+    const cases = checkerFaultCases();
+    const decisions = await runAll(cases, 100_000, createAreaCheck({ urls: { A: stubs.A.url, B: stubs.B.url, C: stubs.C.url } }));
+    const isolated = decisions.filter((d) => d.votes && Object.values(d.votes).includes("ISOLATED")).length;
+    console.log(`shared checker set: ${cases.length} cases, ${isolated} with an ISOLATED vote`);
+    expect(isolated).toBeGreaterThan(0);
+    expect(leaks(cases, decisions)).toEqual([]);
   }, 60_000);
 });
