@@ -117,3 +117,10 @@ To recover from a lost database:
 `gps-cloud` replays each export file in `data/exports` on one clock: a row is served when its time, counted from the first row, has passed. `GPS_CLOUD_DEVICES` maps device ids to files, for example `phone-child-a=data/exports/child-a-synthetic.csv,phone-child-b=data/exports/child-b-synthetic.csv` (the default), and compose reads it from `.env`. Each file must stay inside `data/exports/`, so add a new export to that folder and rebuild the image.
 
 With Docker running, open `http://127.0.0.1:${GPS_CLOUD_PORT:-13200}/control` to play, pause or restart the replay, set the speed (1, 2, 5 or 10) and set one fault mode (`stop`, `delay`, `http500`, `malformed`, `null`, `jump`, `wrongDevice`). The page has no login, so the port is published on 127.0.0.1 only. `GET /control/state` returns the same state as JSON. A speed above 1 also multiplies the apparent speed of the child, so a fast export can give `FIX_JUMP` at speed 5 or 10.
+
+## Evidence
+
+| Command | Effect |
+| --- | --- |
+| `node scripts/evidence/make-dataset.ts` | Writes `data/eval/checker-dataset.json`: 1200 seeded samples (clear ≥ 5 m, near 0.5–2 m, band 0.01–0.5 m, boundary ≤ 0.01 m from the boundary). Each label comes from how the point was built. |
+| `node scripts/evidence/eval-checkers.ts [file]` | Accuracy of checkers A, B, C and of the voter on the dataset. Exits 1 when a checker is wrong outside the band or the voter is below 99.9 %. Checker B runs on `${PYTHON:-python3}`. `npm test` runs it too. |

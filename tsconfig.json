@@ -10,6 +10,7 @@
     "gps-adapter/src",
     "gps-cloud/src",
     "shared/src",
-    "checkers/*/src"
+    "checkers/*/src",
+    "scripts/evidence"
   ]
 }
