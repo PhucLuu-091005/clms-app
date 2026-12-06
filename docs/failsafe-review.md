@@ -42,24 +42,24 @@ function is not exported; a change to that glue does not break the test.
 | `worker/src/loop.ts:9` | `current = tick().then(` | Its reject handler logs `tick failed` and does not renew `lastOk`: no decision; after 15 s `/health` answers 503 and the watchdog restarts the worker. |
 | `worker/src/loop.ts:13` | `void current.then(() => {` | Off the decision path: schedules the next tick; `current` never rejects (line 9 handles both outcomes). |
 | `worker/src/loop.ts:14` | `timer = setTimeout(run,` | Off the decision path: the tick timer, not a timeout. |
-| `worker/src/main.ts:26` | `connectionTimeoutMillis: 2000,` | A database connect over 2 s rejects the query: UNKNOWN (`EXCEPTION`) when it fails inside `decide()` (`monitor.ts:131`), else no decision (`monitor.ts:156`). |
+| `worker/src/main.ts:26` | `connectionTimeoutMillis: 2000,` | A database connect over 2 s rejects the query: UNKNOWN (`EXCEPTION`) when it fails inside `decide()` (`monitor.ts:138`), else no decision (`monitor.ts:163`). |
 | `worker/src/main.ts:27` | `query_timeout: 2000,` | As line 26, for a query without an answer in 2 s. |
 | `worker/src/main.ts:28` | `-c statement_timeout=1500 -c lock_timeout=1000` | As line 26; Postgres ends the statement itself, so a timed-out write keeps no row locks. |
 | `worker/src/main.ts:31` | `pool.on("error",` | Off the decision path: an idle connection lost; the next query opens a new one. |
-| `worker/src/monitor.ts:62` | `signal: AbortSignal.timeout(ADAPTER_TIMEOUT_MS),` | An adapter slower than 700 ms throws: line 82 tries the next adapter. |
-| `worker/src/monitor.ts:64` | `if (!res.ok) {` | An adapter that answers non-2xx throws: line 82 tries the next adapter. |
-| `worker/src/monitor.ts:82` | `} catch (err) {` | Tries the next adapter; when every adapter fails, the last error goes up to line 131: UNKNOWN (`EXCEPTION`) with `MONITORING_FAULT`. |
-| `worker/src/monitor.ts:131` | `} catch (err) {` | UNKNOWN (`EXCEPTION`) with `MONITORING_FAULT`, for any error in `decide()` (database read, adapter, check). |
-| `worker/src/monitor.ts:140` | `client.on("error", onError);` | Logs a lost connection; the write on it fails at line 144: no decision. |
-| `worker/src/monitor.ts:144` | `} catch (err) {` | The decision write failed: the connection is dropped and the error goes up to line 156: no decision. |
-| `worker/src/monitor.ts:156` | `if (r.status === "rejected")` | Logs the failed cycle of one child; the other children go on: no decision for that child. |
+| `worker/src/monitor.ts:69` | `signal: AbortSignal.timeout(ADAPTER_TIMEOUT_MS),` | An adapter slower than 700 ms throws: line 89 tries the next adapter. |
+| `worker/src/monitor.ts:71` | `if (!res.ok) {` | An adapter that answers non-2xx throws: line 89 tries the next adapter. |
+| `worker/src/monitor.ts:89` | `} catch (err) {` | Tries the next adapter; when every adapter fails, the last error goes up to line 138: UNKNOWN (`EXCEPTION`) with `MONITORING_FAULT`. |
+| `worker/src/monitor.ts:138` | `} catch (err) {` | UNKNOWN (`EXCEPTION`) with `MONITORING_FAULT`, for any error in `decide()` (database read, adapter, check). |
+| `worker/src/monitor.ts:147` | `client.on("error", onError);` | Logs a lost connection; the write on it fails at line 151: no decision. |
+| `worker/src/monitor.ts:151` | `} catch (err) {` | The decision write failed: the connection is dropped and the error goes up to line 163: no decision. |
+| `worker/src/monitor.ts:163` | `if (r.status === "rejected")` | Logs the failed cycle of one child; the other children go on: no decision for that child. |
 | `worker/src/notifier.ts:48` | `} catch {` | Off the decision path: a watchdog body that is not JSON gets 400. |
 | `worker/src/notifier.ts:61` | `return new Promise((resolve, reject) => {` | Off the decision path: reading the watchdog's request body (lines 71, 72). |
 | `worker/src/notifier.ts:71` | `req.on("error", reject);` | Off the decision path: a broken watchdog request ends at line 107. |
 | `worker/src/notifier.ts:72` | `reject(new Error("request closed before its end"))` | Off the decision path: as line 71. |
 | `worker/src/notifier.ts:100` | `} catch (err) {` | Off the decision path: the `MONITORING_FAULT` insert failed; the watchdog gets 503 `DEGRADED` and tries the other notifier. |
 | `worker/src/notifier.ts:107` | `void handle(req, res).catch((err) => {` | Off the decision path: closes the watchdog connection instead of an unhandled rejection that would end the notifier. |
-| `worker/src/outbox.ts:121` | `} catch (err) {` | ROLLBACK, then the error goes up to `monitor.ts:144`: neither the decision nor its alert is stored, so no decision. |
+| `worker/src/outbox.ts:121` | `} catch (err) {` | ROLLBACK, then the error goes up to `monitor.ts:151`: neither the decision nor its alert is stored, so no decision. |
 | `worker/src/outbox.ts:122` | `await client.query("ROLLBACK").catch(() => {});` | A failed ROLLBACK is ignored: the original error still goes up (line 121) and the connection is dropped. |
 | `worker/src/splitter.ts:38` | `setTimeout(() => controller.abort(), timeoutMs)` | A checker slower than 200 ms is aborted: TIMEOUT vote (line 53), which never counts as INSIDE. |
 | `worker/src/splitter.ts:49` | `if (res.status !== 200 \|\| text === null) return "INVALID";` | A non-200 answer or a body over 4 KB: INVALID vote. |
@@ -78,7 +78,7 @@ function is not exported; a change to that glue does not break the test.
 | `gps-adapter/src/client.ts:76` | `} catch {` | A body that is not JSON: status BAD_RESPONSE, so UNKNOWN (`GPS_BAD_RESPONSE`). |
 | `gps-adapter/src/server.ts:11` | `if (!report) {` | The breaker is open: status CIRCUIT_OPEN, so UNKNOWN (`GPS_CIRCUIT_OPEN`). |
 | `gps-adapter/src/server.ts:15` | `report(result.status === "OK"` | Off the decision path: tells the breaker whether the call failed; the answer itself goes to the worker unchanged. |
-| `gps-adapter/src/server.ts:37` | `} catch {` | A device id that does not decode gets 400; the worker treats a non-200 answer as an adapter failure (`monitor.ts:82`). |
+| `gps-adapter/src/server.ts:37` | `} catch {` | A device id that does not decode gets 400; the worker treats a non-200 answer as an adapter failure (`monitor.ts:89`). |
 | `checkers/a/src/server.ts:57` | `if (size > MAX_BODY) {` | A body over 16 KB gets 413: INVALID vote. |
 | `checkers/a/src/server.ts:71` | `} catch {` | A body that is not JSON gets 400: the splitter counts an INVALID vote. |
 | `checkers/a/src/server.ts:75` | `} catch (err) {` | 400 for a bad request, 500 for a bug, never INSIDE: INVALID vote. |

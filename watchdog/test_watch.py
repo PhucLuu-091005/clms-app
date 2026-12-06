@@ -211,6 +211,7 @@ class WatchdogTest(unittest.TestCase):
         self.gps_fix(5)
         self.sessions = [(SESSION, CHILD, "phone-child-a", 3.0, 61.0)]
         self.at(0)
+        self.at(10)
         self.assertEqual(self.docker.restarted(), ["id-gps-adapter-2"])
         self.assertTrue(any("id-gps-adapter-1" in line for line in self.lines))
 
@@ -262,15 +263,30 @@ class WatchdogTest(unittest.TestCase):
         self.at(2)
         self.assertEqual(len(self.faults()), 4)
 
-    def test_c_fresh_cloud_fix_with_a_stale_stored_fix_raises_gps_path_and_restarts_both_adapters(self):
+    def test_c_fresh_cloud_fix_with_a_stale_stored_fix_for_10_s_raises_gps_path_and_restarts_both_adapters(self):
         self.gps_fix(5)
         self.sessions = [(SESSION, CHILD, "phone-child-a", 3.0, 61.0)]
         self.at(0)
+        self.at(8)
+        self.assertEqual(self.faults(), [])
+        self.at(10)
         self.assertEqual(self.faults(), [{"reason": "GPS_PATH", "child_id": CHILD}])
         self.assertEqual(self.docker.restarted(), ["id-gps-adapter-1", "id-gps-adapter-2"])
-        self.at(2)
+        self.at(12)
         self.assertEqual(len(self.faults()), 1)
         self.assertEqual(len(self.docker.restarted()), 2)
+
+    def test_c_no_gps_fault_when_the_worker_stores_the_returned_signal_after_a_gap(self):
+        self.gps_fix(1)
+        self.sessions = [(SESSION, CHILD, "phone-child-a", 3.0, 120.0)]
+        self.at(0)
+        self.at(6)
+        self.sessions = [(SESSION, CHILD, "phone-child-a", 3.0, 2.0)]
+        self.at(8)
+        self.sessions = [(SESSION, CHILD, "phone-child-a", 3.0, 61.0)]
+        self.at(12)
+        self.assertEqual(self.faults(), [])
+        self.assertEqual(self.docker.restarted(), [])
 
     def test_c_no_gps_fault_while_no_worker_decides(self):
         self.gps_fix(5)
