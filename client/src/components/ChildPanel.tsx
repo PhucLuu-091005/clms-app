@@ -46,7 +46,7 @@ export function ChildPanel({ child, monitoring, shown, history, onLinked, onMoni
         <p>
           Trạng thái: <strong className={`badge ${shown.decision.toLowerCase()}`}>{BADGE[shown.decision]}</strong>
           {shown.age !== null && <span className="muted"> · cập nhật {shown.age} giây trước</span>}
-          {shown.stale && shown.fix && <> · <span className="dimmed">Vị trí cũ</span></>}
+          {shown.stale && shown.fix && <> · <span className="stale-note">Vị trí cũ</span></>}
         </p>
         {monitoring !== undefined && (
           <p className="monitoring">
