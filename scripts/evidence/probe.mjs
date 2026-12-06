@@ -53,7 +53,7 @@ export async function gpsControl(body) {
 }
 
 // The entry point's self-signed certificate is pinned instead of turning TLS checks off.
-export async function session({ email = process.env.EVIDENCE_EMAIL ?? "parent.a@clms.test", password = process.env.EVIDENCE_PASSWORD ?? "Clms-demo-2026" } = {}) {
+export async function session({ email = process.env.EVIDENCE_EMAIL ?? "parent.b@clms.test", password = process.env.EVIDENCE_PASSWORD ?? "Clms-demo-2026" } = {}) {
   const port = await hostPort("lb-1", 443);
   const ca = await compose("exec", "-T", "lb-1", "cat", "/etc/nginx/certs/clms.crt");
   const base = `https://localhost:${port}`;
