@@ -28,7 +28,10 @@ export function ChildPanel({ child, monitoring, shown, history, onLinked, onMoni
 
   return (
     <li className="child">
-      <strong>{child.name}</strong>: {child.device_external_id ?? "Chưa gắn thiết bị"}
+      <div className="child-head">
+        <strong className="child-name">{child.name}</strong>
+        <span className="device">{child.device_external_id ?? "Chưa gắn thiết bị"}</span>
+      </div>
       <FieldForm
         id={`device-${child.id}`}
         label={`Mã thiết bị của ${child.name}`}
@@ -39,26 +42,26 @@ export function ChildPanel({ child, monitoring, shown, history, onLinked, onMoni
         conflictMessage={DEVICE_TAKEN}
         send={async (v) => onLinked(await api.linkDevice(child.id, v))}
       />
-      {monitoring !== undefined && (
-        <>
-          <p>
+      <div className="status-row">
+        <p>
+          Trạng thái: <strong className={`badge ${shown.decision.toLowerCase()}`}>{BADGE[shown.decision]}</strong>
+          {shown.age !== null && <span className="muted"> · cập nhật {shown.age} giây trước</span>}
+          {shown.stale && shown.fix && <> · <span className="stale-note">Vị trí cũ</span></>}
+        </p>
+        {monitoring !== undefined && (
+          <p className="monitoring">
             Giám sát: <strong className={monitoring ? "on" : "off"}>{monitoring ? "ĐANG BẬT" : "ĐANG TẮT"}</strong>
+            <button
+              type="button"
+              className="secondary inline"
+              aria-label={`${monitoring ? "Tắt" : "Bật"} giám sát cho ${child.name}`}
+              onClick={() => void setMonitoring(!monitoring)}
+            >
+              {monitoring ? "Tắt giám sát" : "Bật giám sát"}
+            </button>
           </p>
-          <button
-            type="button"
-            className="secondary"
-            aria-label={`${monitoring ? "Tắt" : "Bật"} giám sát cho ${child.name}`}
-            onClick={() => void setMonitoring(!monitoring)}
-          >
-            {monitoring ? "Tắt giám sát" : "Bật giám sát"}
-          </button>
-        </>
-      )}
-      <p>
-        Trạng thái: <strong className={`badge ${shown.decision.toLowerCase()}`}>{BADGE[shown.decision]}</strong>
-        {shown.age !== null && <> · cập nhật {shown.age} giây trước</>}
-        {shown.stale && shown.fix && <> · <span className="dimmed">Vị trí cũ</span></>}
-      </p>
+        )}
+      </div>
       {shown.reason === "GPS_UNAVAILABLE" && <p role="alert" className="form-error">Giám sát tạm gián đoạn</p>}
       <AreaEditor
         childId={child.id}
@@ -75,8 +78,10 @@ export function ChildPanel({ child, monitoring, shown, history, onLinked, onMoni
         <ul aria-label={`Lịch sử cảnh báo của ${child.name}`} className="history">
           {history.map((a) => (
             <li key={a.id} className={a.status === "CANCELLED" ? "dimmed" : undefined}>
-              <strong>{ALERT_TYPE[a.type]}</strong> ({ALERT_STATUS[a.status]}) · Tạo {formatTime(a.created_at)} · Nhận{" "}
-              {formatTime(a.delivered_at)} · Xác nhận {formatTime(a.acked_at)}
+              <strong>{ALERT_TYPE[a.type]}</strong> <span className="tag">{ALERT_STATUS[a.status]}</span>
+              <span className="times">
+                Tạo {formatTime(a.created_at)} · Nhận {formatTime(a.delivered_at)} · Xác nhận {formatTime(a.acked_at)}
+              </span>
             </li>
           ))}
         </ul>
