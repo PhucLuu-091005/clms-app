@@ -64,6 +64,7 @@ export function AreaEditor({ childId, name, monitoring, fix, stale, onEnable }: 
       <h3>Vùng an toàn</h3>
       <AreaMap
         label={`Bản đồ của ${name}`}
+        childName={name}
         area={area}
         draft={draft}
         radius={Number(radius)}
