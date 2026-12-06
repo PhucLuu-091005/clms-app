@@ -1,133 +1,347 @@
 :root {
   color-scheme: light;
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-  color: #1f2933;
-  background: #f4f7f6;
+  --ink: #2f3437;
+  --muted: #787774;
+  --line: #eaeaea;
+  --canvas: #f7f6f3;
+  --surface: #ffffff;
+  --soft: #f9f9f8;
+  --danger: #9f2f2d;
+  --danger-bg: #fdebec;
+  --ok: #346538;
+  --ok-bg: #edf3ec;
+  --warn: #956400;
+  --warn-bg: #fbf3db;
+  --info: #1f6c9f;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "Segoe UI", sans-serif;
+  line-height: 1.6;
+  color: var(--ink);
+  background: var(--canvas);
 }
 body {
   margin: 0;
 }
 .card {
   box-sizing: border-box;
-  max-width: 24rem;
-  margin: 2rem auto;
-  padding: 1.5rem;
-  background: #fff;
+  max-width: 26rem;
+  margin: 3rem auto;
+  padding: 2rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
   border-radius: 12px;
-  box-shadow: 0 1px 4px rgb(0 0 0 / 0.08);
+}
+.card.wide {
+  max-width: 54rem;
 }
 @media (max-width: 30rem) {
   .card {
     margin: 0;
     min-height: 100vh;
+    padding: 1.25rem 1rem;
+    border: 0;
     border-radius: 0;
-    box-shadow: none;
   }
 }
+h1,
+h2 {
+  font-family: ui-serif, "New York", Georgia, serif;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
 h1 {
-  margin-top: 0;
-  font-size: 1.5rem;
+  margin: 0;
+  font-size: 1.75rem;
+}
+h2 {
+  margin: 2.5rem 0 0;
+  font-size: 1.35rem;
+}
+h3 {
+  margin: 1.75rem 0 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
 }
 label {
   display: block;
   margin-top: 1rem;
+  font-size: 0.9rem;
   font-weight: 600;
 }
-input {
+input,
+select {
   box-sizing: border-box;
   width: 100%;
-  margin-top: 0.25rem;
-  padding: 0.75rem;
+  margin-top: 0.35rem;
+  padding: 0.65rem 0.75rem;
   font: inherit;
-  border: 1px solid #9aa5b1;
-  border-radius: 8px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid #d9d8d4;
+  border-radius: 6px;
 }
 input[aria-invalid="true"] {
-  border-color: #b42318;
+  border-color: var(--danger);
 }
 button {
   width: 100%;
   margin-top: 1.25rem;
-  padding: 0.75rem;
+  padding: 0.7rem 1rem;
   font: inherit;
   font-weight: 600;
   color: #fff;
-  background: #2f7d6d;
-  border: 0;
-  border-radius: 8px;
+  background: #111111;
+  border: 1px solid #111111;
+  border-radius: 6px;
   cursor: pointer;
+  transition: background 150ms ease, transform 100ms ease;
+}
+button:hover:not(:disabled) {
+  background: #333333;
+}
+button:active:not(:disabled) {
+  transform: scale(0.98);
 }
 button:disabled {
-  opacity: 0.6;
-  cursor: wait;
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+button.secondary {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: #d9d8d4;
+}
+button.secondary:hover:not(:disabled) {
+  background: var(--soft);
+}
+button.ghost {
+  width: auto;
+  margin: 0;
+  color: var(--muted);
+  background: transparent;
+  border-color: transparent;
+}
+button.ghost:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--soft);
+}
+button.inline {
+  width: auto;
+  margin: 0 0 0 0.75rem;
+  padding: 0.3rem 0.75rem;
+  font-size: 0.85rem;
+}
+a {
+  color: var(--ink);
+  text-underline-offset: 3px;
+}
+a:hover {
+  color: var(--info);
 }
 :focus-visible {
-  outline: 3px solid #1d4ed8;
+  outline: 2px solid var(--info);
   outline-offset: 2px;
 }
 .field-error,
 .form-error {
-  margin: 0.25rem 0 0;
+  margin: 0.35rem 0 0;
   font-size: 0.9rem;
-  color: #b42318;
+  color: var(--danger);
 }
 .status {
-  text-align: center;
   margin-top: 4rem;
+  text-align: center;
+  color: var(--muted);
 }
-.card.wide {
-  max-width: 48rem;
-}
-select {
-  box-sizing: border-box;
-  width: 100%;
-  margin-top: 0.25rem;
-  padding: 0.75rem;
-  font: inherit;
-  border: 1px solid #9aa5b1;
-  border-radius: 8px;
-  background: #fff;
-}
-button.secondary {
-  color: #1f2933;
-  background: #e4e7eb;
-}
-.map {
-  height: 20rem;
-  margin-top: 1rem;
-  border-radius: 8px;
+.muted {
+  margin: 0.25rem 0 0;
+  color: var(--muted);
 }
 .hint {
   margin: 0.5rem 0 0;
-  font-size: 0.9rem;
-  color: #52606d;
+  font-size: 0.85rem;
+  color: var(--muted);
 }
 .dimmed {
   opacity: 0.45;
 }
+.topbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-bottom: 1.25rem;
+  border-bottom: 1px solid var(--line);
+}
+.children {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 .child {
-  margin-top: 1.5rem;
-  padding-top: 1rem;
-  border-top: 1px solid #e4e7eb;
+  margin-top: 1rem;
+  padding: 1.5rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
 }
-.badge {
-  padding: 0.1rem 0.5rem;
-  border-radius: 999px;
+.child-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
 }
-.badge.inside {
-  color: #fff;
-  background: #2f7d6d;
+.child-name {
+  font-size: 1.15rem;
 }
-.badge.outside {
-  color: #fff;
-  background: #b42318;
+.device {
+  padding: 0.05rem 0.45rem;
+  font-family: "SF Mono", ui-monospace, Menlo, monospace;
+  font-size: 0.8rem;
+  color: var(--muted);
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 4px;
 }
-.badge.unknown {
-  background: #e4e7eb;
+/* Linking a device and adding a child are small actions, so their field and button share one row. */
+.child > form:first-of-type,
+.card.wide > form {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  column-gap: 0.5rem;
+  align-items: end;
 }
-.alert-banner {
+.child > form:first-of-type > :is(label, p),
+.card.wide > form > :is(label, p) {
+  grid-column: 1 / -1;
+}
+.child > form:first-of-type > input,
+.card.wide > form > input {
+  grid-row: 2;
+}
+.child > form:first-of-type > button,
+.card.wide > form > button {
+  grid-row: 2;
+  grid-column: 2;
+  width: auto;
+  margin: 0;
+}
+.card.wide > form {
+  margin-top: 2rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--line);
+}
+.status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1.5rem;
   margin-top: 1rem;
   padding: 0.75rem 1rem;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.status-row p {
+  margin: 0;
+}
+.monitoring .on {
+  color: var(--ok);
+}
+.monitoring .off {
+  color: var(--muted);
+}
+.badge {
+  display: inline-block;
+  padding: 0.1rem 0.6rem;
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border-radius: 9999px;
+}
+.badge.inside {
+  color: var(--ok);
+  background: var(--ok-bg);
+}
+.badge.outside {
+  color: var(--danger);
+  background: var(--danger-bg);
+}
+.badge.unknown {
+  color: var(--warn);
+  background: var(--warn-bg);
+}
+.map-wrap {
+  position: relative;
+  margin-top: 0.5rem;
+}
+.map {
+  height: 22rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+button.map-jump {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  /* Above the Leaflet panes (400) and controls (800), so the tiles never cover it. */
+  z-index: 1000;
+  width: auto;
+  margin: 0;
+  padding: 0.4rem 0.8rem;
+  font-size: 0.85rem;
+  color: var(--ink);
+  background: var(--surface);
+  border-color: #d9d8d4;
+}
+button.map-jump:hover:not(:disabled) {
+  background: var(--soft);
+}
+.leaflet-tooltip.child-tip {
+  padding: 0.1rem 0.45rem;
+  font-weight: 600;
+  color: var(--info);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  box-shadow: none;
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1.25rem;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+  list-style: none;
+}
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.swatch {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 0.9rem;
+  height: 0.9rem;
+  border: 2px solid;
+  border-radius: 50%;
+}
+.swatch.point {
+  width: 0.55rem;
+  height: 0.55rem;
+}
+.swatch.stale {
+  opacity: 0.4;
+}
+/* SAF-2: the open alert stays loud on purpose; it is the one place the page uses a strong colour. */
+.alert-banner {
+  margin-top: 1.25rem;
+  padding: 1rem 1.25rem;
   color: #fff;
   background: #b42318;
   border-radius: 8px;
@@ -137,17 +351,55 @@ button.secondary {
   padding: 0;
   list-style: none;
 }
+.alert-banner li + li {
+  margin-top: 1rem;
+}
 .alert-banner button {
+  margin-top: 0.75rem;
   color: #b42318;
   background: #fff;
+  border-color: #fff;
+}
+.alert-banner button:hover:not(:disabled) {
+  background: #fdebec;
 }
 .dialog {
   margin-top: 1rem;
-  padding: 1rem;
-  border: 2px solid #b45309;
+  padding: 1rem 1.25rem;
+  background: var(--warn-bg);
+  border: 1px solid #ecd9a6;
   border-radius: 8px;
 }
+.dialog p {
+  margin: 0;
+}
 .history {
-  padding-left: 1.25rem;
+  margin: 0;
+  padding: 0;
   font-size: 0.9rem;
+  list-style: none;
+}
+.history li {
+  padding: 0.6rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.history li:last-child {
+  border-bottom: 0;
+}
+.history .tag {
+  margin-left: 0.35rem;
+  padding: 0.05rem 0.5rem;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 9999px;
+}
+.history .times {
+  display: block;
+  font-family: "SF Mono", ui-monospace, Menlo, monospace;
+  font-size: 0.78rem;
+  color: var(--muted);
 }

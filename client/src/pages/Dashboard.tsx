@@ -143,8 +143,13 @@ export function Dashboard() {
 
   return (
     <main className="card wide">
-      <h1>CLMS</h1>
-      <p>{parent?.email}</p>
+      <header className="topbar">
+        <div>
+          <h1>CLMS</h1>
+          <p className="muted">{parent?.email}</p>
+        </div>
+        <button type="button" className="ghost" onClick={onLogout}>Đăng xuất</button>
+      </header>
       {(failed || loadFailed || syncFailed || socketDown) && <p role="alert" className="form-error">{OUTAGE}</p>}
       <AlertBanner
         open={all.filter(isOpen).sort(newestFirst)}
@@ -152,7 +157,7 @@ export function Dashboard() {
         onAck={(id) => void ack(id)}
       />
       <h2>Các bé</h2>
-      <ul>
+      <ul className="children">
         {children?.map((c) => (
           <ChildPanel
             key={c.id}
@@ -183,7 +188,6 @@ export function Dashboard() {
           }
         }}
       />
-      <button type="button" onClick={onLogout}>Đăng xuất</button>
     </main>
   );
 }
