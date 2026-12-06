@@ -12,9 +12,9 @@ Monorepo of the CLMS web app. Node >= 22.18 and Python 3 are required.
 | `checkers/a` | TypeScript | Independent checker A, port 3301, `node checkers/a/src/server.ts` |
 | `checkers/b` | Python | Independent checker B, port 3302, `uvicorn checker_b_app:app --port 3302` from `checkers/b` |
 | `checkers/c` | TypeScript | Independent checker C, port 3303, `node checkers/c/src/server.ts` |
-| `gps-adapter` | TypeScript | Reads GPS data and feeds the server |
+| `gps-adapter` | TypeScript | Reads GPS data for the workers |
 | `gps-cloud` | TypeScript | Replays the recorded GPS files in `data/exports` over HTTP, with fault modes for tests |
-| `watchdog` | Python | Watches the system heartbeat |
+| `watchdog` | Python | Restarts hung containers and raises `MONITORING_FAULT` when monitoring stops |
 | `shared` | TypeScript | Code shared by `client`, `server` and `worker` |
 | `scripts` | Node | Repository tooling, including the isolation check |
 
@@ -60,6 +60,25 @@ The API allows 120 requests per minute per IP address, 60 per minute per account
 
 `.env` stays out of git. Compose stops with an error when `POSTGRES_PASSWORD`, `REPLICATION_PASSWORD`, `JWT_SECRET` or `INTERNAL_TOKEN` is missing. The server stops when `JWT_SECRET` has fewer than 32 characters. Stop with `docker compose down -v`.
 
+## Redundant monitoring
+
+Two workers (`worker-1`, `worker-2`), two GPS adapters (`gps-adapter-1`, `gps-adapter-2`) and two notifiers (`notifier-1`, `notifier-2`) run at the same time. Compose gives each copy a fixed id.
+
+- A worker monitors a child only while it holds that child's lease (15 s). The holder renews the lease every cycle (5 s). Every 1 s, each worker takes a lease that is free or expired and decides for that child at once. When a worker stops, the other worker takes its children within about 16 s. The lease token stops a late write of the old worker, so one episode gives one alert.
+- `GPS_ADAPTER_URLS` lists the adapters. A worker stays on the last adapter that answered. On a network error, an error status or no answer within 700 ms, it asks the next adapter in the same cycle.
+- Each notifier locks the alerts that it sends, so two notifiers never send one alert in the same round.
+
+The `watchdog` container checks every 2 s:
+
+| Check | Action |
+| --- | --- |
+| `/health` of `worker-*`, `notifier-*`, `gps-adapter-*`, `checker-a/b/c` gives no healthy answer for more than 15 s | Restart that container. A paused container is unpaused first. When no worker is healthy, first send `MONITORING_FAULT` with reason `NO_DECISION` for each child with monitoring on. While the database does not answer, the watchdog restarts no worker and no notifier. |
+| A child with monitoring on has no decision for more than 20 s (lease 15 s + cycle 5 s) | `MONITORING_FAULT` with reason `NO_DECISION` |
+| The child gets decisions and `gps-cloud` has a fix newer than 15 s, but the newest stored fix of the child is older than 60 s | `MONITORING_FAULT` with reason `GPS_PATH`, and restart both adapters |
+| An alert stays `PENDING` for more than 30 s | Log a delivery fault and restart one notifier, once per alert: an unhealthy one, else `notifier-1` and `notifier-2` in turn. Alerts that are `PENDING` when the watchdog starts do not count. |
+
+The watchdog sends one fault per episode. It restarts a container at most once per 30 s, never a container in the `created` state, and only a container with the label `clms.watchdog=restart` in its own compose project. It sends the fault to `notifier-1`, else `notifier-2`, with `INTERNAL_TOKEN`. It publishes no port. It reads the Docker socket, which gives full control of Docker on the host: use it on a demo machine only.
+
 ## Database cluster
 
 PostgreSQL 16 runs on three Patroni nodes (`db-1`, `db-2`, `db-3`) with one `etcd` that elects the leader. The HAProxy service `db` sends port 5432 to the current leader, so every client uses `@db:5432`. No database part has a host port.
@@ -67,7 +86,7 @@ PostgreSQL 16 runs on three Patroni nodes (`db-1`, `db-2`, `db-3`) with one `etc
 - A commit waits for the leader and at least one of the two replicas (quorum mode). A replica that becomes leader holds every commit that the API acknowledged.
 - The worker and the notifier wait at most 400 ms for a replica. Without an answer, the commit stays on the leader alone. If the leader stops at that moment, that decision or alert update is lost, and the next cycle (5 s) writes it again.
 - When the leader stops, Patroni promotes a replica in about 20 to 30 s. HAProxy closes the old connections, and the clients connect again.
-- When both replicas stop, a write through the API answers 503 `DEGRADED` after 2 s. The database may still hold that change, so the message says to reload. Reads continue. The worker and the notifier end their own commit's wait at once, so monitoring and alerts continue. The worker also ends the wait of an API commit after 2.1 s, just after its 503, so the commit does not keep its row locks. A decision for that child can still fail for one cycle.
+- When both replicas stop, a write through the API answers 503 `DEGRADED` after 2 s. The database may still hold that change, so the message says to reload. Reads continue. Each worker and each notifier ends its own commit's wait at once, so monitoring and alerts continue. Each API server ends the wait of its own commit after 2.1 s, just after its 503, so the commit does not keep its row locks, also while no worker runs. A decision for that child can still fail for one cycle.
 - A replica that hangs (paused, cut off) stops counting after 5 s (`wal_sender_timeout`).
 - When a stopped node starts again, it joins as a replica.
 - When `etcd` stops, the leader keeps writing while it reaches both replicas.
