@@ -84,7 +84,7 @@ Three independent checkers (A, B, C) vote on each position. The majority wins.
 
 1. Presenter: find the database leader: `docker compose exec db-1 patronictl -c /etc/clms-db/patroni.yml list`. Read the member with the role "Leader" (for example `db-1`).
 2. Presenter: kill both: `docker compose kill server-1 <leader>`
-3. Audience sees: the page stays open and the status goes on. After about 20 s the banner "Lỗi hệ thống giám sát" appears: the system tells the parent about the fault. Click "Tôi đã biết". Do not reload the page now (see Known limits).
+3. Audience sees: the page stays open and the status goes on. After about 20 s the banner "Lỗi hệ thống giám sát" appears: the system tells the parent about the fault. Click "Tôi đã biết". Do not reload the page now: a reload shows the outage message until the new leader answers (see Known limits).
 4. Presenter: after about 40 s, run the `patronictl list` command again (use a member that you did not kill).
 5. Audience sees: a new "Leader" and the killed member missing.
 6. Presenter: click "Tắt giám sát", then "Bật giám sát". Both clicks save (a write to the new leader).
@@ -98,7 +98,7 @@ Three independent checkers (A, B, C) vote on each position. The majority wins.
 
 ## Known limits
 
-- A page reload while the database elects a new leader (about 30 s) shows "Hệ thống tạm gián đoạn, thử lại sau" with the button "Thử lại", or stays on "Đang tải...". Click "Thử lại" or reload after 40 s.
+- A page reload while the database elects a new leader (about 30 s) shows "Hệ thống tạm gián đoạn, thử lại sau". The page asks the server again every 3 s and shows the dashboard when the new leader answers; "Thử lại" asks at once.
 - Toggling the monitoring in step 7 starts a new session. While the child is outside, it makes one more "Ra khỏi vùng an toàn" alert.
 - The replay of Child A lasts 55 s. After that the last position gets older than 60 s and "Mất tín hiệu" appears again. Restart the replay (step 6.1) to avoid it.
 
