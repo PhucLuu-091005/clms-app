@@ -56,7 +56,7 @@ Each image build makes a self-signed certificate for `localhost` and `127.0.0.1`
 
 The page starts with its own entry point. When that entry point does not answer, the page moves its API calls and its live connection to the other entry point. When one server stops, nginx sends the requests to the other server.
 
-The API allows 120 requests per minute per IP address, 60 per minute per account and 5 logins per minute per IP address. Over a limit, it answers 429 with a `Retry-After` header. To run the server outside Docker with the Vite dev server, set `CORS_ORIGINS=http://localhost:5173`, or the server refuses the live connection.
+The API allows 120 requests per minute per IP address, 60 per minute per account and 5 logins per minute per IP address. Over a limit, it answers 429 with a `Retry-After` header. The live connection allows 60 handshakes per minute per account; over it, the handshake fails with `RATE_LIMITED`. To run the server outside Docker with the Vite dev server, set `CORS_ORIGINS=http://localhost:5173`, or the server refuses the live connection.
 
 `.env` stays out of git. Compose stops with an error when `POSTGRES_PASSWORD`, `REPLICATION_PASSWORD`, `JWT_SECRET` or `INTERNAL_TOKEN` is missing. The server stops when `JWT_SECRET` has fewer than 32 characters. Stop with `docker compose down -v`.
 
@@ -117,3 +117,12 @@ To recover from a lost database:
 `gps-cloud` replays each export file in `data/exports` on one clock: a row is served when its time, counted from the first row, has passed. `GPS_CLOUD_DEVICES` maps device ids to files, for example `phone-child-a=data/exports/child-a-synthetic.csv,phone-child-b=data/exports/child-b-synthetic.csv` (the default), and compose reads it from `.env`. Each file must stay inside `data/exports/`, so add a new export to that folder and rebuild the image.
 
 With Docker running, open `http://127.0.0.1:${GPS_CLOUD_PORT:-13200}/control` to play, pause or restart the replay, set the speed (1, 2, 5 or 10) and set one fault mode (`stop`, `delay`, `http500`, `malformed`, `null`, `jump`, `wrongDevice`). The page has no login, so the port is published on 127.0.0.1 only. `GET /control/state` returns the same state as JSON. A speed above 1 also multiplies the apparent speed of the child, so a fast export can give `FIX_JUMP` at speed 5 or 10.
+
+## Evidence
+
+| Command | Effect |
+| --- | --- |
+| `node scripts/evidence/make-dataset.ts` | Writes `data/eval/checker-dataset.json`: 1200 seeded samples (clear ≥ 5 m, near 0.5–2 m, band 0.01–0.5 m, boundary ≤ 0.01 m from the boundary). Each label comes from how the point was built. |
+| `node scripts/evidence/eval-checkers.ts [file]` | Accuracy of checkers A, B, C and of the voter on the dataset. Exits 1 when a checker is wrong outside the band or the voter is below 99.9 %. Checker B runs on `${PYTHON:-python3}`. `npm test` runs it too. |
+| `node scripts/failsafe-review.mjs [file]` | Checks that `docs/failsafe-review.md` has a matching row for every `catch`, `except`, timeout and reject branch of `worker/src`, `gps-adapter/src` and `checkers/*`. `npm test` runs it. |
+| `scripts/evidence/security-check.sh` | On a running stack: http redirects to https and both entry points serve TLS; another parent's child answers 404 and writes one `audit_log` row; the 6th login and the 61st account request in a minute answer 429 with `Retry-After`. Another stack: set `COMPOSE_PROJECT_NAME`, `COMPOSE_ENV_FILES` and the `LB*_PORT` values. Takes up to 1.5 min. |

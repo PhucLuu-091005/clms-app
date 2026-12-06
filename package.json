@@ -19,7 +19,7 @@
   "scripts": {
     "test": "vitest run && npm run test:python && npm run test:isolation",
     "test:python": "${PYTHON:-python3} -m unittest discover -s checkers/b -t checkers/b && ${PYTHON:-python3} -m unittest discover -s watchdog -t watchdog",
-    "test:isolation": "node --test scripts/test-isolation.mjs scripts/test-compose-config.mjs scripts/test-db-scripts.mjs && node scripts/check-isolation.mjs",
+    "test:isolation": "node --test scripts/test-isolation.mjs scripts/test-compose-config.mjs scripts/test-db-scripts.mjs scripts/test-failsafe-review.mjs && node scripts/check-isolation.mjs",
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json && tsc -p client/tsconfig.json",
     "build": "npm run typecheck && npm run build -w @clms/client",
