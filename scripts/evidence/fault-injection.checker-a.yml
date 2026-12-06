@@ -1,0 +1,7 @@
+# CM-46 scenario 2 (D10-7), test only: checker-a becomes a proxy that answers the opposite of checker-c.
+# Used by scripts/evidence/fault-injection.mjs; `docker compose up -d --no-deps checker-a` without this file restores it.
+services:
+  checker-a:
+    working_dir: /evidence
+    command: ["node", "flip-proxy.mjs"]
+    volumes: ["./scripts/evidence/fault-injection.flip-proxy.mjs:/evidence/flip-proxy.mjs:ro"]
