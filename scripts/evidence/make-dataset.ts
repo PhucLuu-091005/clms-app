@@ -37,7 +37,6 @@ function random(seed: number) {
   };
 }
 
-// Great-circle destination: the point at exactly `metres` from `from` on the sphere of checker-spec.md.
 function destination(from: CheckPoint, bearingDeg: number, metres: number): CheckPoint {
   const d = metres / R;
   const [p1, l1, t] = [rad(from.lat), rad(from.lon), rad(bearingDeg)];
@@ -46,7 +45,6 @@ function destination(from: CheckPoint, bearingDeg: number, metres: number): Chec
   return { lat: deg(p2), lon: deg(l2) };
 }
 
-// Metres east/north of `origin` in the local plane of checker-spec.md §Quad rule, and back.
 const toPlane = (p: CheckPoint, origin: CheckPoint, lat0: number) => [R * rad(p.lon - origin.lon) * Math.cos(rad(lat0)), R * rad(p.lat - origin.lat)] as const;
 const fromPlane = (x: number, y: number, origin: CheckPoint, lat0: number): CheckPoint => ({
   lat: origin.lat + deg(y / R),
