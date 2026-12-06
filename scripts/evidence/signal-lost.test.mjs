@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseExport } from "../../gps-cloud/src/replay.ts";
-import { deviceFiles, findGaps, LIMIT_S, scoreTrials } from "./signal-lost.mjs";
+import { deviceFiles, findGaps, LIMIT_S, MIN_TRIALS, scoreTrials, verdict } from "./signal-lost.mjs";
 
 const at = (s) => ({ t: Date.UTC(2026, 11, 1) + s * 1000, lat: 10, lon: 106 });
 
@@ -52,9 +52,28 @@ describe("scoreTrials", () => {
   });
 });
 
-it("deviceFiles reads GPS_CLOUD_DEVICES", () => {
-  expect(deviceFiles("gap-1=data/exports/gaps-1-synthetic.csv, Real=data/exports/real.csv")).toEqual({
+it("deviceFiles reads GPS_CLOUD_DEVICES; only the device id is case-insensitive", () => {
+  expect(deviceFiles("gap-1=data/exports/gaps-1-synthetic.csv, Real=data/exports/Real-Export.csv")).toEqual({
     "gap-1": "data/exports/gaps-1-synthetic.csv",
-    real: "data/exports/real.csv",
+    real: "data/exports/Real-Export.csv",
+  });
+});
+
+describe("verdict", () => {
+  const trials = (n, failed = 0) => Array.from({ length: n }, (_, i) => ({ seconds: 61, pass: i >= failed }));
+
+  it(`fails the default run below ${MIN_TRIALS} trials (AC 8), even when each trial passed`, () => {
+    expect(verdict(trials(49), false)).toEqual({ pass: false, note: `AC 8 needs >= ${MIN_TRIALS} trials` });
+    expect(verdict(trials(MIN_TRIALS), false)).toEqual({ pass: true, note: "" });
+  });
+
+  it("marks a run limited by --devices or --minutes as partial and judges only its trials", () => {
+    expect(verdict(trials(10), true)).toEqual({ pass: true, note: "partial run" });
+    expect(verdict(trials(10, 1), true)).toEqual({ pass: false, note: "partial run" });
+    expect(verdict([], true).pass).toBe(false);
+  });
+
+  it("fails on any failed trial", () => {
+    expect(verdict(trials(55, 1), false).pass).toBe(false);
   });
 });

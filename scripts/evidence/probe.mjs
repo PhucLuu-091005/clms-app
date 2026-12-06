@@ -30,18 +30,6 @@ export const sql = (query) => compose("exec", "-T", "db", "psql", "-h", "127.0.0
 export const rows = async (query) => JSON.parse((await sql(`SELECT coalesce(json_agg(t), '[]') FROM (${query}) t`)) || "[]");
 export const dbNow = async () => Date.parse(await sql("SELECT to_json(now())#>>'{}'"));
 
-export async function retry(fn, timeoutMs, pauseMs = 1000) {
-  const end = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      return await fn();
-    } catch (err) {
-      if (Date.now() > end) throw err;
-      await sleep(pauseMs);
-    }
-  }
-}
-
 export async function waitFor(fn, timeoutMs, pauseMs = 500) {
   const end = Date.now() + timeoutMs;
   for (;;) {
@@ -139,9 +127,7 @@ export async function session({ email = process.env.EVIDENCE_EMAIL ?? "parent.a@
       log("alert:new", alert);
       if (typeof ack === "function") ack();
     });
-    socket.on("alert:updated", (alert) => log("alert:updated", alert));
     return {
-      socket,
       events,
       connected: () => socket.connected,
       close: () => socket.close(),
