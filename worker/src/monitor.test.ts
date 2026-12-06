@@ -1,9 +1,10 @@
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AreaDecision } from "./area-check.ts";
+import { startLoop } from "./loop.ts";
 import { adapterFetch, createMonitor } from "./monitor.ts";
 import { CHILD, CENTRE, DEVICE, count, openMonitoring, testDatabaseUrl, workerDb } from "./test-db.ts";
-import { send, startStub } from "./test-stub.ts";
+import { hang, send, startStub } from "./test-stub.ts";
 
 const agreed = (result: "INSIDE" | "OUTSIDE"): AreaDecision => ({ result, votes: { A: result, B: result, C: result }, events: [] });
 const okFix = (ageMs = 1000, at = CENTRE) => ({
@@ -242,6 +243,74 @@ describe.skipIf(!testDatabaseUrl)("createMonitor", () => {
     await expect(createMonitor({ pool: broken, workerId: "w1", areaCheck: { check }, fetchFix }).tick()).rejects.toThrow("db down");
   });
 
+  it("D9-1: a probe takes an expired lease at once and decides; an OUTSIDE episode across the takeover gives one alert", async () => {
+    check.mockImplementation(async () => agreed("OUTSIDE"));
+    const w1 = monitor("w1");
+    const w2 = monitor("w2");
+    fetchFix.mockResolvedValueOnce(okFix(3000));
+    await w1.tick();
+    await w2.probe();
+    expect(await count(pool, "decisions")).toBe(1);
+    expect(fetchFix).toHaveBeenCalledTimes(1);
+    const old = await token();
+    await pool.query("UPDATE worker_leases SET expires_at = now()");
+    fetchFix.mockResolvedValueOnce(okFix(2000));
+    await w2.probe();
+    const taken = await token();
+    expect(taken.worker_id).toBe("w2");
+    expect(BigInt(taken.token)).toBeGreaterThan(BigInt(old.token));
+    expect(await count(pool, "decisions WHERE result = 'OUTSIDE'")).toBe(2);
+    expect(await count(pool, "decisions WHERE lease_token = $1", [taken.token])).toBe(1);
+    expect(await alerts()).toEqual([{ type: "OUT_OF_AREA", closed: false }]);
+  });
+
+  it("D9-1: the probe leaves a child alone while this worker's own cycle for it runs", async () => {
+    let release!: () => void;
+    fetchFix.mockImplementationOnce(() => new Promise((r) => (release = () => r(okFix()))));
+    const m = monitor("w1");
+    const tick = m.tick();
+    await vi.waitFor(() => expect(fetchFix).toHaveBeenCalledTimes(1));
+    await pool.query("UPDATE worker_leases SET expires_at = now()");
+    await m.probe();
+    expect(fetchFix).toHaveBeenCalledTimes(1);
+    await pool.query("UPDATE worker_leases SET expires_at = now() + interval '15 seconds'");
+    release();
+    await tick;
+    expect(await count(pool, "decisions")).toBe(1);
+  });
+
+  it("D9-1: after the lease holder stops, the other worker decides within one probe interval (1 s)", async () => {
+    const w1 = monitor("w1");
+    await w1.tick();
+    const probe = startLoop(monitor("w2").probe, 1000);
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await pool.query("UPDATE worker_leases SET expires_at = now()");
+      const stopped = performance.now();
+      await vi.waitFor(async () => expect((await token()).worker_id).toBe("w2"), { timeout: 2000, interval: 50 });
+      await vi.waitFor(async () => expect(await count(pool, "decisions")).toBe(2), { timeout: 2000, interval: 50 });
+      expect(performance.now() - stopped).toBeLessThan(1300);
+    } finally {
+      await probe.stop();
+    }
+  });
+
+  it("D9-1: two running workers never move a live lease, so one worker decides every cycle", async () => {
+    const w1 = monitor("w1");
+    const w2 = monitor("w2");
+    const loops = [startLoop(w1.tick, 200)];
+    await vi.waitFor(async () => expect(await count(pool, "decisions")).toBe(1), { timeout: 1000, interval: 20 });
+    loops.push(startLoop(w2.tick, 200), startLoop(w2.probe, 50), startLoop(w1.probe, 50));
+    try {
+      await new Promise((r) => setTimeout(r, 1500));
+    } finally {
+      await Promise.all(loops.map((l) => l.stop()));
+    }
+    expect(await count(pool, "decisions")).toBeGreaterThanOrEqual(5);
+    expect(await count(pool, "decisions WHERE lease_token <> $1", [(await token()).token])).toBe(0);
+    expect((await token()).worker_id).toBe("w1");
+  });
+
   it("monitors the session of each child in the same tick", async () => {
     await pool.query("INSERT INTO areas (child_id, version, kind, center_lat, center_lon, radius_m) SELECT id, 1, 'circle', 10.77, 106.66, 50 FROM children WHERE id <> $1", [CHILD]);
     await pool.query("INSERT INTO monitoring_sessions (child_id) SELECT id FROM children WHERE id <> $1", [CHILD]);
@@ -257,8 +326,8 @@ describe("adapterFetch", () => {
       path === "/fix/phone-child-a" ? send(res, 200, { status: "OK" }) : (res.writeHead(302, { location: "/fix/phone-child-a" }), res.end()),
     );
     try {
-      expect(await adapterFetch(stub.url)(DEVICE)).toEqual({ status: "OK" });
-      await expect(adapterFetch(stub.url)("other")).rejects.toThrow();
+      expect(await adapterFetch([stub.url])(DEVICE)).toEqual({ status: "OK" });
+      await expect(adapterFetch([stub.url])("other")).rejects.toThrow();
     } finally {
       await stub.close();
     }
@@ -267,9 +336,69 @@ describe("adapterFetch", () => {
   it("throws on a non-200 answer", async () => {
     const stub = await startStub((_req, res) => send(res, 400, { error: "BAD_DEVICE_ID" }));
     try {
-      await expect(adapterFetch(stub.url)(DEVICE)).rejects.toThrow("400");
+      await expect(adapterFetch([stub.url])(DEVICE)).rejects.toThrow("400");
     } finally {
       await stub.close();
     }
+  });
+
+  describe("D9-2: two adapters", () => {
+    const stubs: Awaited<ReturnType<typeof startStub>>[] = [];
+    const ok = (name: string) => (_req: unknown, res: import("node:http").ServerResponse) => send(res, 200, { status: "OK", from: name });
+    const down = (_req: unknown, res: import("node:http").ServerResponse) => send(res, 503, { error: "DOWN" });
+    let a: Awaited<ReturnType<typeof startStub>>;
+    let b: Awaited<ReturnType<typeof startStub>>;
+    beforeEach(async () => {
+      a = await startStub(ok("a"));
+      b = await startStub(ok("b"));
+      stubs.push(a, b);
+    });
+    afterEach(async () => {
+      await Promise.all(stubs.splice(0).map((s) => s.close()));
+    });
+
+    it("asks the first adapter while it answers, and never the second", async () => {
+      const fetchFix = adapterFetch([a.url, b.url]);
+      expect(await fetchFix(DEVICE)).toEqual({ status: "OK", from: "a" });
+      expect(await fetchFix(DEVICE)).toEqual({ status: "OK", from: "a" });
+      expect(b.hits).toEqual([]);
+    });
+
+    it("keeps an adapter's own answer with a non-OK GPS status (no failover on a 2xx)", async () => {
+      a.handle = (_req, res) => send(res, 200, { status: "CIRCUIT_OPEN" });
+      expect(await adapterFetch([a.url, b.url])(DEVICE)).toEqual({ status: "CIRCUIT_OPEN" });
+      expect(b.hits).toEqual([]);
+    });
+
+    it("on a non-2xx tries the next adapter in the same call and keeps it", async () => {
+      a.handle = down;
+      const fetchFix = adapterFetch([a.url, b.url]);
+      expect(await fetchFix(DEVICE)).toEqual({ status: "OK", from: "b" });
+      a.handle = ok("a");
+      expect(await fetchFix(DEVICE)).toEqual({ status: "OK", from: "b" });
+      expect(a.hits).toHaveLength(1);
+      b.handle = down;
+      expect(await fetchFix(DEVICE)).toEqual({ status: "OK", from: "a" });
+    });
+
+    it("on a network error tries the next adapter", async () => {
+      await a.close();
+      expect(await adapterFetch([a.url, b.url])(DEVICE)).toEqual({ status: "OK", from: "b" });
+    });
+
+    it("a hung adapter costs at most 700 ms, so the second answers within one second", async () => {
+      a.handle = hang;
+      const started = performance.now();
+      expect(await adapterFetch([a.url, b.url])(DEVICE)).toEqual({ status: "OK", from: "b" });
+      const took = performance.now() - started;
+      expect(took).toBeGreaterThanOrEqual(650);
+      expect(took).toBeLessThan(1000);
+    });
+
+    it("throws when every adapter fails", async () => {
+      a.handle = down;
+      b.handle = down;
+      await expect(adapterFetch([a.url, b.url])(DEVICE)).rejects.toThrow("503");
+    });
   });
 });

@@ -110,6 +110,24 @@ describe.skipIf(!testDatabaseUrl)("notifier", () => {
       await settle();
       expect(pushed).toEqual([free]);
     });
+
+    it("D9-3: two notifiers ticking at once send each of 40 due alerts exactly once in one round", async () => {
+      await pool.query(
+        "INSERT INTO alerts (child_id, session_id, type, closed_at) SELECT $1, $2, 'OUT_OF_AREA', now() FROM generate_series(1, 40)",
+        [CHILD, ids.sessionId],
+      );
+      const other = new pg.Pool({ connectionString: db.url });
+      try {
+        const n1 = createNotifier({ pool, notifierId: "notifier-1" });
+        const n2 = createNotifier({ pool: other, notifierId: "notifier-2" });
+        await Promise.all(Array.from({ length: 5 }, () => [n1.tick(), n2.tick()]).flat());
+      } finally {
+        await other.end();
+      }
+      await settle();
+      expect(pushed).toHaveLength(40);
+      expect(new Set(pushed).size).toBe(40);
+    });
   });
 
   describe("POST /internal/monitoring-fault", () => {

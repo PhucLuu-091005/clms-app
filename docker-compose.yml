@@ -1,9 +1,9 @@
 name: clms
 
 x-server: &server
-  image: clms-server
+  image: ${COMPOSE_PROJECT_NAME}-server
   build: { context: ., dockerfile: Dockerfile }
-  environment:
+  environment: &server-env
     DATABASE_URL: postgres://clms:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/clms
     JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
     # D7-7: a page served by one entry point calls the other after a failover.
@@ -53,6 +53,68 @@ x-db-node: &db-node
     timeout: 3s
     retries: 40
     start_period: 60s
+
+# The watchdog restarts a container with this label when its /health stops answering (CM-43).
+x-restartable: &restartable
+  restart: unless-stopped
+  labels: { clms.watchdog: restart }
+
+# Reuses the server image: gps-adapter has no dependencies of its own. Two copies; the worker falls over to the other (D9-2).
+x-gps-adapter: &gps-adapter
+  <<: *restartable
+  image: ${COMPOSE_PROJECT_NAME}-server
+  build: { context: ., dockerfile: Dockerfile }
+  working_dir: /app/gps-adapter
+  command: ["node", "src/server.ts"]
+  environment:
+    GPS_CLOUD_URL: http://gps-cloud:3200
+  depends_on: { gps-cloud: { condition: service_healthy } }
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+    interval: 5s
+    timeout: 3s
+    retries: 12
+
+# Worker and notifier reuse the server image and publish no port: the watchdog endpoint is internal (D4-8).
+# Two copies of each (CM-71); compose sets a fixed id per copy, so a restarted worker renews its own lease at once
+# instead of waiting 15 s for it to expire.
+x-worker: &worker
+  <<: *restartable
+  image: ${COMPOSE_PROJECT_NAME}-server
+  build: { context: ., dockerfile: Dockerfile }
+  working_dir: /app/worker
+  command: ["node", "src/main.ts"]
+  environment: &worker-env
+    DATABASE_URL: postgres://clms:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/clms
+    GPS_ADAPTER_URLS: http://gps-adapter-1:3100,http://gps-adapter-2:3100
+  depends_on:
+    migrate: { condition: service_completed_successfully }
+    gps-adapter-1: { condition: service_healthy }
+    gps-adapter-2: { condition: service_healthy }
+    checker-a: { condition: service_healthy }
+    checker-b: { condition: service_healthy }
+    checker-c: { condition: service_healthy }
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3500/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+    interval: 5s
+    timeout: 3s
+    retries: 12
+
+x-notifier: &notifier
+  <<: *restartable
+  image: ${COMPOSE_PROJECT_NAME}-server
+  build: { context: ., dockerfile: Dockerfile }
+  working_dir: /app/worker
+  command: ["node", "src/notifier-main.ts"]
+  environment: &notifier-env
+    DATABASE_URL: postgres://clms:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/clms
+    INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
+  depends_on: { migrate: { condition: service_completed_successfully } }
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3400/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+    interval: 5s
+    timeout: 3s
+    retries: 12
 
 services:
   # D8-1: the single etcd only elects the leader; with it down, failsafe mode keeps the primary writing.
@@ -134,15 +196,18 @@ services:
     depends_on: { db: { condition: service_healthy } }
     restart: "no"
 
+  # SERVER_ID names the DB connections, so each server frees only its own sync waits (D9-4).
   server-1:
     <<: *api
+    environment: { <<: *server-env, SERVER_ID: server-1 }
 
   server-2:
     <<: *api
+    environment: { <<: *server-env, SERVER_ID: server-2 }
 
   # Reuses the server image, which holds data/exports: gps-cloud has no dependencies of its own.
   gps-cloud:
-    image: clms-server
+    image: ${COMPOSE_PROJECT_NAME}-server
     build: { context: ., dockerfile: Dockerfile }
     working_dir: /app/gps-cloud
     command: ["node", "src/server.ts"]
@@ -156,28 +221,19 @@ services:
       timeout: 3s
       retries: 12
 
-  # Reuses the server image: gps-adapter has no dependencies of its own.
-  gps-adapter:
-    image: clms-server
-    build: { context: ., dockerfile: Dockerfile }
-    working_dir: /app/gps-adapter
-    command: ["node", "src/server.ts"]
-    environment:
-      GPS_CLOUD_URL: http://gps-cloud:3200
-    depends_on: { gps-cloud: { condition: service_healthy } }
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3100/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
-      interval: 5s
-      timeout: 3s
-      retries: 12
+  gps-adapter-1:
+    <<: *gps-adapter
+
+  gps-adapter-2:
+    <<: *gps-adapter
 
   # Checkers A, B and C (FT-4) have no host port: only the worker calls them. A and C reuse the server image.
   checker-a:
-    image: clms-server
+    <<: *restartable
+    image: ${COMPOSE_PROJECT_NAME}-server
     build: { context: ., dockerfile: Dockerfile }
     working_dir: /app/checkers/a
     command: ["node", "src/server.ts"]
-    restart: unless-stopped
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3301/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
       interval: 5s
@@ -185,9 +241,9 @@ services:
       retries: 12
 
   checker-b:
-    image: clms-checker-b
+    <<: *restartable
+    image: ${COMPOSE_PROJECT_NAME}-checker-b
     build: { context: checkers/b }
-    restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:3302/health', timeout=2).status == 200 else 1)"]
       interval: 5s
@@ -195,57 +251,44 @@ services:
       retries: 12
 
   checker-c:
-    image: clms-server
+    <<: *restartable
+    image: ${COMPOSE_PROJECT_NAME}-server
     build: { context: ., dockerfile: Dockerfile }
     working_dir: /app/checkers/c
     command: ["node", "src/server.ts"]
-    restart: unless-stopped
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3303/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
       interval: 5s
       timeout: 3s
       retries: 12
 
-  # Worker and notifier reuse the server image and publish no port: the watchdog endpoint is internal (D4-8).
-  worker:
-    image: clms-server
-    build: { context: ., dockerfile: Dockerfile }
-    working_dir: /app/worker
-    command: ["node", "src/main.ts"]
-    environment:
-      DATABASE_URL: postgres://clms:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/clms
-      GPS_ADAPTER_URL: http://gps-adapter:3100
-      # Fixed, so a restarted worker renews its own lease at once instead of waiting 15 s for it to expire.
-      WORKER_ID: worker-1
-    depends_on:
-      migrate: { condition: service_completed_successfully }
-      gps-adapter: { condition: service_healthy }
-      checker-a: { condition: service_healthy }
-      checker-b: { condition: service_healthy }
-      checker-c: { condition: service_healthy }
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3500/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
-      interval: 5s
-      timeout: 3s
-      retries: 12
+  worker-1:
+    <<: *worker
+    environment: { <<: *worker-env, WORKER_ID: worker-1 }
 
-  notifier:
-    image: clms-server
-    build: { context: ., dockerfile: Dockerfile }
-    working_dir: /app/worker
-    command: ["node", "src/notifier-main.ts"]
+  worker-2:
+    <<: *worker
+    environment: { <<: *worker-env, WORKER_ID: worker-2 }
+
+  notifier-1:
+    <<: *notifier
+    environment: { <<: *notifier-env, NOTIFIER_ID: notifier-1 }
+
+  notifier-2:
+    <<: *notifier
+    environment: { <<: *notifier-env, NOTIFIER_ID: notifier-2 }
+
+  # CM-43: no port and no input; it restarts only containers labelled clms.watchdog=restart of its own project (D9-6).
+  # The Docker socket is root-equivalent on the host: a known risk (CM-49).
+  watchdog:
+    build: { context: watchdog }
     environment:
       DATABASE_URL: postgres://clms:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/clms
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
-      NOTIFIER_ID: notifier-1
+      COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME}
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
     depends_on: { migrate: { condition: service_completed_successfully } }
     restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3400/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
-      interval: 5s
-      timeout: 3s
-      retries: 12
 
   lb-1:
     <<: *lb

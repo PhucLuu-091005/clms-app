@@ -1,8 +1,10 @@
+import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import helmet from "helmet";
 import pg from "pg";
 // Node runs this file directly (type stripping), so relative imports need the .ts extension.
+import { startSyncRelease } from "../../worker/src/sync-release.ts";
 import { startAlertPush } from "./alert-push.ts";
 import { fail, privateAuthRoutes, publicAuthRoutes, requireAuth } from "./auth.ts";
 import { childRoutes } from "./children.ts";
@@ -89,9 +91,9 @@ function unconfirmed(err: { code?: unknown; message?: unknown }): boolean {
 }
 
 // query_timeout covers a hung DB; connectionTimeoutMillis alone covers only connect and pool wait.
-// The worker frees a commit of this name that still waits for a lost replica after the 503 (D8-5).
-export function createPool(connectionString: string): pg.Pool {
-  return new pg.Pool({ connectionString, application_name: "clms-api", connectionTimeoutMillis: 2000, query_timeout: 2000 });
+// The server's own release loop frees a commit of this name that still waits for a lost replica after the 503 (D8-5, D9-4).
+export function createPool(connectionString: string, applicationName = "clms-api"): pg.Pool {
+  return new pg.Pool({ connectionString, application_name: applicationName, connectionTimeoutMillis: 2000, query_timeout: 2000 });
 }
 
 export function startServer(
@@ -120,9 +122,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exit(2);
   }
   const corsOrigins = (process.env.CORS_ORIGINS ?? "").split(",").map((o) => o.trim()).filter(Boolean);
-  const pool = createPool(databaseUrl);
+  const applicationName = `clms-api-${process.env.SERVER_ID ?? hostname()}`;
+  const pool = createPool(databaseUrl, applicationName);
   // An idle client lost on a DB restart emits 'error'; unhandled, it would kill the process.
   pool.on("error", (err) => console.error("pg pool error:", err.message));
+  const syncRelease = startSyncRelease(pool, applicationName);
   const port = Number(process.env.PORT ?? 3000);
   const realtime = createRealtime(pool, jwtSecret, corsOrigins);
   await startServer(pool, port, jwtSecret, realtime, { corsOrigins });
@@ -132,7 +136,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // io.close() also closes the HTTP server and drops open sockets, which server.close() alone would wait for.
   process.on("SIGTERM", () => {
     clearInterval(cleanup);
-    void alertPush.close().then(() => realtime.io.close(() => void pool.end()));
+    void Promise.all([alertPush.close(), syncRelease.stop()]).then(() => realtime.io.close(() => void pool.end()));
   });
   console.log(`server listening on ${port}`);
 }

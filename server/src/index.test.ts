@@ -40,10 +40,10 @@ describe("GET /health", () => {
 });
 
 describe.skipIf(!testDatabaseUrl)("createPool", () => {
-  it("names its connections clms-api", async () => {
-    const pool = createPool(testDatabaseUrl!);
+  it("D9-4: names its connections after its server, so it frees only its own sync waits", async () => {
+    const pool = createPool(testDatabaseUrl!, "clms-api-server-2");
     closers.push(() => pool.end());
-    expect((await pool.query("SELECT current_setting('application_name') AS app")).rows[0].app).toBe("clms-api");
+    expect((await pool.query("SELECT current_setting('application_name') AS app")).rows[0].app).toBe("clms-api-server-2");
   });
 });
 
