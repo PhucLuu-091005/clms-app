@@ -117,24 +117,26 @@ export function AreaMap({ label, childName, area, draft, radius, fix, stale, onP
           Về vị trí của bé
         </button>
       </div>
-      <ul className="legend" aria-label="Chú thích bản đồ">
-        {LEGEND.map(([text, style]) => (
-          <li key={text}>
-            <span className={style === POINT ? "swatch small" : "swatch"} style={swatch(style)} aria-hidden="true" />
-            {text}
-          </li>
-        ))}
-      </ul>
-      <button
-        type="button"
-        className="secondary"
-        onClick={() => {
-          const c = map.current?.getCenter().wrap();
-          if (c) pick.current({ lat: c.lat, lon: c.lng });
-        }}
-      >
-        Chọn điểm giữa bản đồ
-      </button>
+      <div className="map-foot">
+        <ul className="legend" aria-label="Chú thích bản đồ">
+          {LEGEND.map(([text, style]) => (
+            <li key={text}>
+              <span className={style === POINT ? "swatch small" : "swatch"} style={swatch(style)} aria-hidden="true" />
+              {text}
+            </li>
+          ))}
+        </ul>
+        <button
+          type="button"
+          className="secondary small"
+          onClick={() => {
+            const c = map.current?.getCenter().wrap();
+            if (c) pick.current({ lat: c.lat, lon: c.lng });
+          }}
+        >
+          Chọn điểm giữa bản đồ
+        </button>
+      </div>
     </>
   );
 }

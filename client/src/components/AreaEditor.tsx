@@ -72,30 +72,36 @@ export function AreaEditor({ childId, name, monitoring, fix, stale, onEnable }: 
         stale={stale}
         onPick={(p) => setDraft((d) => addPoint(d, p))}
       />
-      <label htmlFor={`${id}-kind`}>Hình dạng vùng</label>
-      <select
-        id={`${id}-kind`}
-        value={draft.kind}
-        onChange={(e) => setDraft({ kind: e.target.value as Draft["kind"], points: [] })}
-      >
-        <option value="circle">Hình tròn</option>
-        <option value="quad">Tứ giác</option>
-      </select>
+      <div className="area-fields">
+        <div>
+          <label htmlFor={`${id}-kind`}>Hình dạng vùng</label>
+          <select
+            id={`${id}-kind`}
+            value={draft.kind}
+            onChange={(e) => setDraft({ kind: e.target.value as Draft["kind"], points: [] })}
+          >
+            <option value="circle">Hình tròn</option>
+            <option value="quad">Tứ giác</option>
+          </select>
+        </div>
+        {draft.kind === "circle" && (
+          <div>
+            <label htmlFor={`${id}-radius`}>Bán kính (m)</label>
+            <input id={`${id}-radius`} inputMode="decimal" value={radius} onChange={(e) => setRadius(e.target.value)} />
+          </div>
+        )}
+      </div>
       <p className="hint">
         {draft.kind === "circle"
           ? draft.points.length ? "Đã chọn tâm" : "Bấm lên bản đồ để chọn tâm"
           : `Đã chọn ${draft.points.length}/4 góc`}
       </p>
-      {draft.kind === "circle" && (
-        <>
-          <label htmlFor={`${id}-radius`}>Bán kính (m)</label>
-          <input id={`${id}-radius`} inputMode="decimal" value={radius} onChange={(e) => setRadius(e.target.value)} />
-        </>
-      )}
-      <button type="button" className="secondary" onClick={() => setDraft((d) => ({ ...d, points: [] }))}>
-        Xoá điểm
-      </button>
-      <button type="submit" disabled={sending}>Lưu vùng</button>
+      <div className="actions">
+        <button type="button" className="secondary" onClick={() => setDraft((d) => ({ ...d, points: [] }))}>
+          Xoá điểm
+        </button>
+        <button type="submit" disabled={sending}>Lưu vùng</button>
+      </div>
       {error && <p role="alert" className="form-error">{error}</p>}
       {confirm?.kind === "circle" && (
         <div
@@ -105,14 +111,18 @@ export function AreaEditor({ childId, name, monitoring, fix, stale, onEnable }: 
           onKeyDown={(e) => e.key === "Escape" && setConfirm(null)}
         >
           <p id={`${id}-confirm`}>Bán kính {confirm.radius_m} m, lớn hơn 300 m. Vẫn lưu?</p>
-          <button type="button" onClick={() => void send(confirm)}>Lưu</button>
-          <button type="button" className="secondary" autoFocus onClick={() => setConfirm(null)}>Huỷ</button>
+          <div className="actions">
+            <button type="button" className="secondary" autoFocus onClick={() => setConfirm(null)}>Huỷ</button>
+            <button type="button" onClick={() => void send(confirm)}>Lưu</button>
+          </div>
         </div>
       )}
       {saved && monitoring === false && (
         <div role="status" className="dialog">
           <p>Giám sát đang tắt. Bật giám sát?</p>
-          <button type="button" onClick={onEnable}>Bật giám sát</button>
+          <div className="actions">
+            <button type="button" onClick={onEnable}>Bật giám sát</button>
+          </div>
         </div>
       )}
     </form>
