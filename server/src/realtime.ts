@@ -3,6 +3,7 @@ import { Server } from "socket.io";
 import type { ClientToServerEvents, ServerToClientEvents } from "../../shared/src/events.ts";
 import { childRoom } from "../../shared/src/events.ts";
 import { readSession } from "./auth.ts";
+import { LIMITS, rateLimiter } from "./rate-limit.ts";
 
 const parentRoom = (parentId: string): string => `parent:${parentId}`;
 
@@ -22,10 +23,13 @@ export function createRealtime(pool: pg.Pool, secret: string, origins: string[] 
       callback(null, (!origin || origins.includes(origin)) && readSession(req.headers.cookie, secret) !== undefined);
     },
   });
+  const limiter = rateLimiter(pool);
   io.use(async (socket, next) => {
     const session = readSession(socket.handshake.headers.cookie, secret);
     if (!session) return next(new Error("UNAUTHORIZED"));
     const { parentId, exp } = session;
+    // A handshake bypasses the Express limiter and costs a query below (B7 review), so it gets its own count per account.
+    if (await limiter.retryAfter(LIMITS.acct, `sock:${parentId}`)) return next(new Error("RATE_LIMITED"));
     try {
       // The parent room comes first: a child added during the SELECT then still reaches this socket through joinChild.
       await socket.join(parentRoom(parentId));

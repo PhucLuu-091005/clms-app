@@ -56,7 +56,7 @@ Each image build makes a self-signed certificate for `localhost` and `127.0.0.1`
 
 The page starts with its own entry point. When that entry point does not answer, the page moves its API calls and its live connection to the other entry point. When one server stops, nginx sends the requests to the other server.
 
-The API allows 120 requests per minute per IP address, 60 per minute per account and 5 logins per minute per IP address. Over a limit, it answers 429 with a `Retry-After` header. To run the server outside Docker with the Vite dev server, set `CORS_ORIGINS=http://localhost:5173`, or the server refuses the live connection.
+The API allows 120 requests per minute per IP address, 60 per minute per account and 5 logins per minute per IP address. Over a limit, it answers 429 with a `Retry-After` header. The live connection allows 60 handshakes per minute per account; over it, the handshake fails with `RATE_LIMITED`. To run the server outside Docker with the Vite dev server, set `CORS_ORIGINS=http://localhost:5173`, or the server refuses the live connection.
 
 `.env` stays out of git. Compose stops with an error when `POSTGRES_PASSWORD`, `REPLICATION_PASSWORD`, `JWT_SECRET` or `INTERNAL_TOKEN` is missing. The server stops when `JWT_SECRET` has fewer than 32 characters. Stop with `docker compose down -v`.
 
