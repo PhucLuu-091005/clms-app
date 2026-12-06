@@ -28,14 +28,17 @@ export function useAuth(): Auth {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [parent, setParent] = useState<Session>(undefined);
   const [loadFailed, setLoadFailed] = useState(false);
-  // loadFailed stays true across retries, so a counter re-arms the retry after each failure.
+  // loadFailed stays true across retries (its live region is not announced again), so this counter re-arms the timer.
   const [failures, setFailures] = useState(0);
   // A login or register wins over a slower initial me() answer.
   const settled = useRef(false);
+  // A late 503 from a second parallel me() would put the outage screen over a dashboard that already loaded.
+  const inFlight = useRef(false);
 
-  // The outage screen stays up while a retry waits, so its live region is not announced again on each try.
   const load = () => {
-    api.me().then(
+    if (inFlight.current) return;
+    inFlight.current = true;
+    api.me().finally(() => (inFlight.current = false)).then(
       (p) => {
         if (settled.current) return;
         setLoadFailed(false);

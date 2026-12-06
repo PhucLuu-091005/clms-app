@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -144,6 +144,8 @@ function Probe() {
   const l = useLocation();
   return <output data-testid="loc">{l.pathname + l.search}</output>;
 }
+
+const meCalls = () => fetchMock.mock.calls.filter(([u]) => String(u).endsWith("/api/auth/me"));
 
 const open = (path: string) =>
   render(
@@ -323,8 +325,49 @@ describe("review round 1", () => {
       expect(outage.isConnected).toBe(true);
       await act(() => vi.advanceTimersByTimeAsync(3000));
       expect(await screen.findByText(PARENT.email)).toBeTruthy();
-      const meCalls = fetchMock.mock.calls.filter(([u]) => String(u).endsWith("/api/auth/me"));
-      expect(meCalls).toHaveLength(3);
+      await act(() => vi.advanceTimersByTimeAsync(9000));
+      expect(meCalls()).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // A late 503 from a second parallel me() would put the outage screen over the dashboard and drop its socket.
+  it("sends one me() at a time when 'Thử lại' is clicked just before the timer", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fetchMock.mockImplementationOnce(async () => json(503, { code: "DEGRADED", message: "x" }));
+      fetchMock.mockImplementationOnce(
+        () => new Promise((r) => setTimeout(() => r(json(200, PARENT)), 500)),
+      );
+      fetchMock.mockImplementationOnce(
+        () => new Promise((r) => setTimeout(() => r(json(503, { code: "DEGRADED", message: "x" })), 1000)),
+      );
+      session = true;
+      open("/dashboard");
+      await screen.findByRole("alert");
+      await act(() => vi.advanceTimersByTimeAsync(2900));
+      fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      expect(screen.getByText(PARENT.email)).toBeTruthy();
+      expect(screen.queryByText("Hệ thống tạm gián đoạn, thử lại sau")).toBeNull();
+      expect(meCalls()).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops asking me() when it answers 401 and shows the login page", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fetchMock.mockImplementationOnce(async () => json(503, { code: "DEGRADED", message: "x" }));
+      fetchMock.mockImplementationOnce(async () => json(401, {}));
+      open("/dashboard");
+      await screen.findByRole("alert");
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(await screen.findByRole("heading", { name: "Đăng nhập" })).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(9000));
+      expect(meCalls()).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }
