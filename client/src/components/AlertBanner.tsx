@@ -47,7 +47,7 @@ export function AlertBanner({ open, childName, onAck }: Props) {
   return (
     <>
       {!soundOn && (
-        <button type="button" className="secondary" onClick={enableSound}>
+        <button type="button" className="secondary sound" onClick={enableSound}>
           Bật âm thanh
         </button>
       )}
@@ -56,7 +56,9 @@ export function AlertBanner({ open, childName, onAck }: Props) {
           <ul aria-label="Cảnh báo">
             {open.map((a) => (
               <li key={a.id}>
-                <strong>{ALERT_TYPE[a.type]}</strong>: {childName(a.child_id)} ({ALERT_STATUS[a.status]})
+                <span>
+                  <strong>{ALERT_TYPE[a.type]}</strong>: {childName(a.child_id)} ({ALERT_STATUS[a.status]})
+                </span>
                 <button type="button" onClick={() => onAck(a.id)}>Tôi đã biết</button>
               </li>
             ))}
