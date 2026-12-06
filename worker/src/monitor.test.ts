@@ -311,6 +311,31 @@ describe.skipIf(!testDatabaseUrl)("createMonitor", () => {
     expect((await token()).worker_id).toBe("w1");
   });
 
+  it("D10-9: the 1 s probe opens SIGNAL_LOST as soon as its own child's last fix is 60 s old, not at the next tick", async () => {
+    await pool.query("UPDATE monitoring_sessions SET started_at = now() - interval '5 minutes'");
+    fetchFix.mockResolvedValue(okFix(58_000));
+    const m = monitor("w1");
+    await m.tick();
+    await m.probe();
+    expect(fetchFix).toHaveBeenCalledTimes(1);
+    await pool.query("UPDATE location_fixes SET recorded_at = recorded_at - interval '3 seconds'");
+    fetchFix.mockResolvedValue(okFix(61_000));
+    await m.probe();
+    expect(await alerts()).toEqual([{ type: "SIGNAL_LOST", closed: false }]);
+    await m.probe();
+    expect(fetchFix).toHaveBeenCalledTimes(2);
+  });
+
+  it("D10-9: the probe leaves a child without a fix for 60 s to the worker that holds its lease", async () => {
+    await pool.query("UPDATE monitoring_sessions SET started_at = now() - interval '5 minutes'");
+    fetchFix.mockResolvedValue(okFix(58_000));
+    await monitor("w1").tick();
+    await pool.query("UPDATE location_fixes SET recorded_at = recorded_at - interval '3 seconds'");
+    await monitor("w2").probe();
+    expect(fetchFix).toHaveBeenCalledTimes(1);
+    expect(await alerts()).toEqual([]);
+  });
+
   it("monitors the session of each child in the same tick", async () => {
     await pool.query("INSERT INTO areas (child_id, version, kind, center_lat, center_lon, radius_m) SELECT id, 1, 'circle', 10.77, 106.66, 50 FROM children WHERE id <> $1", [CHILD]);
     await pool.query("INSERT INTO monitoring_sessions (child_id) SELECT id FROM children WHERE id <> $1", [CHILD]);
