@@ -33,6 +33,32 @@ export function ChildPanel({ child, monitoring, shown, history, onLinked, onMoni
         <span className="device">{child.device_external_id ?? "Chưa gắn thiết bị"}</span>
       </div>
       <div className="child-body">
+        <section className="panel status-panel" aria-labelledby={`status-${child.id}`}>
+          <h3 id={`status-${child.id}`}>Trạng thái</h3>
+          <p className="status-line">
+            <strong className={`badge ${shown.decision.toLowerCase()}`}>{BADGE[shown.decision]}</strong>
+          </p>
+          <p className="hint">
+            {shown.age !== null ? <>cập nhật {shown.age} giây trước</> : "chưa có quyết định"}
+            {shown.stale && shown.fix && <> · <span className="stale-note">Vị trí cũ</span></>}
+          </p>
+          {shown.reason === "GPS_UNAVAILABLE" && <p role="alert" className="form-error">Giám sát tạm gián đoạn</p>}
+          {monitoring !== undefined && (
+            <div className="monitoring">
+              <span>
+                Giám sát: <strong className={monitoring ? "on" : "off"}>{monitoring ? "ĐANG BẬT" : "ĐANG TẮT"}</strong>
+              </span>
+              <button
+                type="button"
+                className={monitoring ? "secondary small" : "small"}
+                aria-label={`${monitoring ? "Tắt" : "Bật"} giám sát cho ${child.name}`}
+                onClick={() => void setMonitoring(!monitoring)}
+              >
+                {monitoring ? "Tắt giám sát" : "Bật giám sát"}
+              </button>
+            </div>
+          )}
+        </section>
         <div className="child-main">
           <AreaEditor
             childId={child.id}
@@ -44,37 +70,12 @@ export function ChildPanel({ child, monitoring, shown, history, onLinked, onMoni
           />
         </div>
         <div className="child-side">
-          <section className="panel status-panel">
-            <p className="status-line">
-              <strong className={`badge ${shown.decision.toLowerCase()}`}>{BADGE[shown.decision]}</strong>
-            </p>
-            <p className="hint">
-              {shown.age !== null ? <>cập nhật {shown.age} giây trước</> : "chưa có quyết định"}
-              {shown.stale && shown.fix && <> · <span className="stale-note">Vị trí cũ</span></>}
-            </p>
-            {shown.reason === "GPS_UNAVAILABLE" && <p role="alert" className="form-error">Giám sát tạm gián đoạn</p>}
-            {monitoring !== undefined && (
-              <div className="monitoring">
-                <span>
-                  Giám sát: <strong className={monitoring ? "on" : "off"}>{monitoring ? "ĐANG BẬT" : "ĐANG TẮT"}</strong>
-                </span>
-                <button
-                  type="button"
-                  className={monitoring ? "secondary small" : "small"}
-                  aria-label={`${monitoring ? "Tắt" : "Bật"} giám sát cho ${child.name}`}
-                  onClick={() => void setMonitoring(!monitoring)}
-                >
-                  {monitoring ? "Tắt giám sát" : "Bật giám sát"}
-                </button>
-              </div>
-            )}
-          </section>
           <section className="panel">
             <h3>Lịch sử cảnh báo</h3>
             {history.length === 0 ? (
               <p className="hint">Chưa có cảnh báo</p>
             ) : (
-              <ul aria-label={`Lịch sử cảnh báo của ${child.name}`} className="history">
+              <ul aria-label={`Lịch sử cảnh báo của ${child.name}`} className="history" tabIndex={0}>
                 {history.map((a) => (
                   <li key={a.id} className={a.status === "CANCELLED" ? "dimmed" : undefined}>
                     <span className="history-title">
