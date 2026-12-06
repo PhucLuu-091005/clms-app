@@ -1,15 +1,36 @@
 import type { Area, Point } from "@clms/shared";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 import type { Draft } from "../dashboard";
 
 const START: L.LatLngTuple = [10.7721, 106.6602];
-const SAVED = { color: "#2f7d6d" };
-const DRAFT = { color: "#b45309", dashArray: "6 4" };
+const SAVED: L.PathOptions = { color: "#346538", weight: 2, opacity: 1, fillOpacity: 0.12 };
+const DRAFT: L.PathOptions = { color: "#956400", weight: 2, opacity: 1, dashArray: "6 4", fillOpacity: 0.08 };
+const POINT: L.CircleMarkerOptions = { color: "#956400", weight: 2, opacity: 1, fillOpacity: 1, radius: 4 };
+const HERE: L.CircleMarkerOptions = { color: "#1f6c9f", weight: 3, opacity: 1, fillOpacity: 0.8, radius: 8 };
+// AC5: an old fix stays visible but dimmed, so the parent never reads it as the child's current place.
+const OLD: L.CircleMarkerOptions = { ...HERE, opacity: 0.4, fillOpacity: 0.2 };
+const JUMP_ZOOM = 17;
+
+const LEGEND: Array<[string, L.PathOptions]> = [
+  ["Vùng an toàn đã lưu", SAVED],
+  ["Vùng đang vẽ, chưa lưu", DRAFT],
+  ["Điểm đã chọn", POINT],
+  ["Vị trí của bé", HERE],
+  ["Vị trí cũ (quá 60 giây)", OLD],
+];
+
+const fade = (color: string, alpha: number) => `color-mix(in srgb, ${color} ${alpha * 100}%, transparent)`;
+const swatch = (s: L.PathOptions): CSSProperties => ({
+  borderColor: fade(s.color!, s.opacity!),
+  borderStyle: s.dashArray ? "dashed" : "solid",
+  background: fade(s.color!, s.fillOpacity!),
+});
 
 interface Props {
   label: string;
+  childName: string;
   area: Area | null;
   draft: Draft;
   radius: number;
@@ -26,7 +47,7 @@ function shape(area: Area, style: L.PathOptions): L.Layer {
     : L.polygon(area.corners.map(latLng), style);
 }
 
-export function AreaMap({ label, area, draft, radius, fix, stale, onPick }: Props) {
+export function AreaMap({ label, childName, area, draft, radius, fix, stale, onPick }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const map = useRef<L.Map | null>(null);
   const layers = useRef<L.LayerGroup | null>(null);
@@ -69,14 +90,41 @@ export function AreaMap({ label, area, draft, radius, fix, stale, onPick }: Prop
     const [centre] = draft.points;
     if (draft.kind === "circle" && centre && radius >= 10 && radius <= 5000) shape({ kind: "circle", center: centre, radius_m: radius }, DRAFT).addTo(g);
     if (draft.kind === "quad" && draft.points.length > 1) L.polygon(draft.points.map(latLng), DRAFT).addTo(g);
-    for (const p of draft.points) L.circleMarker(latLng(p), { ...DRAFT, radius: 4 }).addTo(g);
-    // AC5: an old fix stays visible but dimmed, so the parent never reads it as the child's current place.
-    if (fix) L.circleMarker(latLng(fix), { radius: 8, color: "#1d4ed8", opacity: stale ? 0.4 : 1, fillOpacity: stale ? 0.2 : 0.8 }).addTo(g);
-  }, [area, draft, radius, fix, stale]);
+    for (const p of draft.points) L.circleMarker(latLng(p), POINT).addTo(g);
+    if (fix) {
+      const style = stale ? OLD : HERE;
+      // textContent: Leaflet writes string content as HTML, and the name is free text from the parent.
+      const tip = document.createElement("span");
+      tip.textContent = childName;
+      L.circleMarker(latLng(fix), style)
+        .bindTooltip(tip, { permanent: true, direction: "top", offset: [0, -8], className: "child-tip", opacity: stale ? 0.4 : 0.95 })
+        .addTo(g);
+    }
+  }, [area, draft, radius, fix, stale, childName]);
 
   return (
     <>
-      <div ref={box} className="map" aria-label={label} />
+      <div className="map-wrap">
+        <div ref={box} className="map" aria-label={label} />
+        <button
+          type="button"
+          className="map-jump"
+          disabled={!fix}
+          title={fix ? undefined : "Chưa có vị trí"}
+          aria-label={`Về vị trí của bé ${childName}`}
+          onClick={() => fix && map.current?.setView(latLng(fix), Math.max(map.current.getZoom(), JUMP_ZOOM))}
+        >
+          Về vị trí của bé
+        </button>
+      </div>
+      <ul className="legend" aria-label="Chú thích bản đồ">
+        {LEGEND.map(([text, style]) => (
+          <li key={text}>
+            <span className={style === POINT ? "swatch small" : "swatch"} style={swatch(style)} aria-hidden="true" />
+            {text}
+          </li>
+        ))}
+      </ul>
       <button
         type="button"
         className="secondary"
