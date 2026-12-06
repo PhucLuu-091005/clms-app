@@ -126,3 +126,22 @@ With Docker running, open `http://127.0.0.1:${GPS_CLOUD_PORT:-13200}/control` to
 | `node scripts/evidence/eval-checkers.ts [file]` | Accuracy of checkers A, B, C and of the voter on the dataset. Exits 1 when a checker is wrong outside the band or the voter is below 99.9 %. Checker B runs on `${PYTHON:-python3}`. `npm test` runs it too. |
 | `node scripts/failsafe-review.mjs [file]` | Checks that `docs/failsafe-review.md` has a matching row for every `catch`, `except`, timeout and reject branch of `worker/src`, `gps-adapter/src` and `checkers/*`. `npm test` runs it. |
 | `scripts/evidence/security-check.sh` | On a running stack: http redirects to https and both entry points serve TLS; another parent's child answers 404 and writes one `audit_log` row; the 6th login and the 61st account request in a minute answer 429 with `Retry-After`. Another stack: set `COMPOSE_PROJECT_NAME`, `COMPOSE_ENV_FILES` and the `LB*_PORT` values. Takes up to 1.5 min. |
+
+### Live runs
+
+The scripts in `scripts/evidence` run against a running stack that also has the devices of `scripts/evidence/evidence.env` (it sets `GPS_CLOUD_DEVICES` and overrides the value of `.env`):
+
+```
+export COMPOSE_PROJECT_NAME=clms COMPOSE_ENV_FILES=.env,scripts/evidence/evidence.env
+docker compose up -d --build --wait --wait-timeout 300
+```
+
+| Command | Effect |
+| --- | --- |
+| `node scripts/evidence/fault-injection.mjs <out> [all \| 1,3,9]` | Runs the 9 fault scenarios of Q7e on the child `FI child` (device `fi-01`). Prints one `PASS` or `FAIL` line with timings per scenario. Writes `<out>/<nn>-<name>.txt` and `<out>/summary.txt`. Takes about 6 min. |
+| `node scripts/evidence/latency.mjs <out> [--minutes 30] [--children 20]` | Monitors the children `Latency 01` to `Latency 20` (devices `lat-01` to `lat-20`), which cross their area boundary every few minutes. Reports `decisions.latency_ms` p50, p95 and max against 1 s, and the time from alert commit to delivery. Writes `<out>/latency.txt`. |
+| `node scripts/evidence/signal-lost.mjs <out> [--devices gap-1,gap-2] [--minutes n]` | Replays the exports with signal gaps (devices `gap-1` to `gap-5`, 55 gaps in 34 min). Times each `SIGNAL_LOST` from the last fix before the gap to its delivery, limit 65 s. Writes `<out>/signal-lost.txt`. |
+
+- Each script logs in as `parent.a@clms.test` (set `EVIDENCE_EMAIL` and `EVIDENCE_PASSWORD` for another account) and stays under 60 requests per minute. A small Socket.IO client stands in for the open page and acknowledges each alert.
+- Each script restarts the GPS replay, so run one script at a time. Each script turns monitoring off for its own children at the end.
+- To time a real export, add `<device>=data/exports/<file>.csv` to `GPS_CLOUD_DEVICES`, rebuild, link the device to no child, and run `signal-lost.mjs <out> --devices <device>`.
