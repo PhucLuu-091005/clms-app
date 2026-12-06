@@ -74,7 +74,7 @@ The `watchdog` container checks every 2 s:
 | --- | --- |
 | `/health` of `worker-*`, `notifier-*`, `gps-adapter-*`, `checker-a/b/c` gives no healthy answer for more than 15 s | Restart that container. A paused container is unpaused first. When no worker is healthy, first send `MONITORING_FAULT` with reason `NO_DECISION` for each child with monitoring on. While the database does not answer, the watchdog restarts no worker and no notifier. |
 | A child with monitoring on has no decision for more than 20 s (lease 15 s + cycle 5 s) | `MONITORING_FAULT` with reason `NO_DECISION` |
-| The child gets decisions and `gps-cloud` has a fix newer than 15 s, but the newest stored fix of the child is older than 60 s | `MONITORING_FAULT` with reason `GPS_PATH`, and restart both adapters |
+| For 10 s, the child gets decisions and `gps-cloud` has a fix newer than 15 s, but the newest stored fix of the child is older than 60 s (when a signal comes back, the worker stores the new fix within one cycle) | `MONITORING_FAULT` with reason `GPS_PATH`, and restart both adapters |
 | An alert stays `PENDING` for more than 30 s | Log a delivery fault and restart one notifier, once per alert: an unhealthy one, else `notifier-1` and `notifier-2` in turn. Alerts that are `PENDING` when the watchdog starts do not count. |
 
 The watchdog sends one fault per episode. It restarts a container at most once per 30 s, never a container in the `created` state, and only a container with the label `clms.watchdog=restart` in its own compose project. It sends the fault to `notifier-1`, else `notifier-2`, with `INTERNAL_TOKEN`. It publishes no port. It reads the Docker socket, which gives full control of Docker on the host: use it on a demo machine only.
@@ -126,3 +126,23 @@ With Docker running, open `http://127.0.0.1:${GPS_CLOUD_PORT:-13200}/control` to
 | `node scripts/evidence/eval-checkers.ts [file]` | Accuracy of checkers A, B, C and of the voter on the dataset. Exits 1 when a checker is wrong outside the band or the voter is below 99.9 %. Checker B runs on `${PYTHON:-python3}`. `npm test` runs it too. |
 | `node scripts/failsafe-review.mjs [file]` | Checks that `docs/failsafe-review.md` has a matching row for every `catch`, `except`, timeout and reject branch of `worker/src`, `gps-adapter/src` and `checkers/*`. `npm test` runs it. |
 | `scripts/evidence/security-check.sh` | On a running stack: http redirects to https and both entry points serve TLS; another parent's child answers 404 and writes one `audit_log` row; the 6th login and the 61st account request in a minute answer 429 with `Retry-After`. Another stack: set `COMPOSE_PROJECT_NAME`, `COMPOSE_ENV_FILES` and the `LB*_PORT` values. Takes up to 1.5 min. |
+
+### Live runs
+
+The scripts in `scripts/evidence` run against a running stack that also has the devices of `scripts/evidence/evidence.env` (it sets `GPS_CLOUD_DEVICES` and overrides the value of `.env`):
+
+```
+export COMPOSE_PROJECT_NAME=clms COMPOSE_ENV_FILES=.env,scripts/evidence/evidence.env
+docker compose up -d --build --wait --wait-timeout 300
+```
+
+| Command | Effect |
+| --- | --- |
+| `node scripts/evidence/fault-injection.mjs <out> [all \| 1,3,9]` | Runs the 9 fault scenarios of Q7e on the child `FI child` (device `fi-01`). Prints one `PASS` or `FAIL` line with timings per scenario. Writes `<out>/<nn>-<name>.txt` and `<out>/summary.txt`. Takes about 6 min. |
+| `node scripts/evidence/latency.mjs <out> [--minutes 30] [--children 20]` | Monitors the children `Latency 01` to `Latency 20` (devices `lat-01` to `lat-20`), which cross their area boundary every few minutes. Reports `decisions.latency_ms` p50, p95 and max against 1 s, and the time from alert commit to delivery. Writes `<out>/latency.txt`. |
+| `node scripts/evidence/signal-lost.mjs <out> [--devices gap-1,gap-2] [--minutes n]` | Replays the exports with signal gaps (devices `gap-1` to `gap-5`, 55 gaps in 34 min). Times each `SIGNAL_LOST` from the last fix before the gap to its delivery, limit 65 s. A full run needs at least 50 trials (AC 8); a run with `--devices` or `--minutes` says `partial run`. Writes `<out>/signal-lost.txt`. |
+
+- Each script logs in as `parent.b@clms.test` (set `EVIDENCE_EMAIL` and `EVIDENCE_PASSWORD` for another account) and stays under 60 requests per minute. A small Socket.IO client stands in for the open page and acknowledges each alert. Keep no other page of that account open: fault scenarios 7 and 8 need the alert to stay `PENDING` while the probe is closed, and they fail with a message when another page delivers it. Use `parent.a@clms.test` in the browser for screenshots.
+- When a step fails, each script still restores what it changed (killed containers, the checker-a override, the replica network and pause, the GPS fault mode, the area) and turns monitoring off for its own children.
+- Each script restarts the GPS replay, so run one script at a time.
+- To time a real export, add `<device>=data/exports/<file>.csv` to `GPS_CLOUD_DEVICES`, rebuild, link the device to no child, and run `signal-lost.mjs <out> --devices <device>`.

@@ -56,6 +56,13 @@ const ACQUIRE = `
 const UNLEASED = `${WATCHED}
   AND NOT EXISTS (SELECT 1 FROM worker_leases l WHERE l.child_id = s.child_id AND l.expires_at > now())`;
 
+// D10-9: SAF-2 counts 60 s from the last fix, so the probe checks its own children every 1 s instead of waiting up to
+// one 5 s tick; the cycle it runs writes the SIGNAL_LOST, unless a fix came back. Same 60 s test as writeDecision.
+const SIGNAL_DUE = `${WATCHED}
+  AND EXISTS (SELECT 1 FROM worker_leases l WHERE l.child_id = s.child_id AND l.worker_id = $1 AND l.expires_at > now())
+  AND greatest((SELECT max(recorded_at) FROM location_fixes f WHERE f.child_id = s.child_id), s.started_at) < now() - interval '60 seconds'
+  AND NOT EXISTS (SELECT 1 FROM alerts al WHERE al.session_id = s.id AND al.type = 'SIGNAL_LOST' AND al.closed_at IS NULL AND al.status <> 'CANCELLED')`;
+
 async function fetchFrom(baseUrl: string, deviceId: string): Promise<unknown> {
   const res = await fetch(`${baseUrl}/fix/${encodeURIComponent(deviceId)}`, {
     redirect: "error",
@@ -150,8 +157,8 @@ export function createMonitor({ pool, workerId, areaCheck, fetchFix, now = Date.
     }
   }
 
-  async function runAll(query: string): Promise<void> {
-    const { rows } = await pool.query<Watched>(query);
+  async function runAll(query: string, params: unknown[] = []): Promise<void> {
+    const { rows } = await pool.query<Watched>(query, params);
     for (const r of await Promise.allSettled(rows.map(cycle))) {
       if (r.status === "rejected") console.error("monitor cycle failed:", r.reason);
     }
@@ -165,6 +172,9 @@ export function createMonitor({ pool, workerId, areaCheck, fetchFix, now = Date.
       );
       await runAll(WATCHED);
     },
-    probe: () => runAll(UNLEASED),
+    async probe(): Promise<void> {
+      await runAll(UNLEASED);
+      await runAll(SIGNAL_DUE, [workerId]);
+    },
   };
 }
