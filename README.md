@@ -60,6 +60,8 @@ The API allows 120 requests per minute per IP address, 60 per minute per account
 
 `.env` stays out of git. Compose stops with an error when `POSTGRES_PASSWORD`, `REPLICATION_PASSWORD`, `JWT_SECRET` or `INTERNAL_TOKEN` is missing. The server stops when `JWT_SECRET` has fewer than 32 characters. Stop with `docker compose down -v`.
 
+The 10-minute live demo (login, area, alert, signal lost, wrong checker, kill server and database leader, alert history) is in [`docs/demo.md`](docs/demo.md).
+
 ## Redundant monitoring
 
 Two workers (`worker-1`, `worker-2`), two GPS adapters (`gps-adapter-1`, `gps-adapter-2`) and two notifiers (`notifier-1`, `notifier-2`) run at the same time. Compose gives each copy a fixed id.
