@@ -191,6 +191,13 @@ describe("login", () => {
     expect(await screen.findByText(PARENT.email)).toBeTruthy();
   });
 
+  it("goes to the dashboard after a good login when the first me() failed with 503", async () => {
+    fetchMock.mockImplementationOnce(async () => json(503, { code: "DEGRADED", message: "x" }));
+    open("/login");
+    await logIn();
+    expect(await screen.findByText(PARENT.email)).toBeTruthy();
+  });
+
   it("returns to the wanted path, query included, after login", async () => {
     open("/dashboard?tab=1");
     expect(await screen.findByRole("heading", { name: "Đăng nhập" })).toBeTruthy();
@@ -294,6 +301,33 @@ describe("review round 1", () => {
     expect(screen.queryByRole("button", { name: "Đăng xuất" })).toBeNull();
     await userEvent.setup().click(screen.getByRole("button", { name: "Thử lại" }));
     expect(await screen.findByText(PARENT.email)).toBeTruthy();
+  });
+
+  // SAF-2: a parent who reloads during a DB failover must get the dashboard and its alerts back without a click.
+  it("asks me() again every 3 s while the outage message shows, and shows the dashboard when it answers", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fetchMock.mockImplementationOnce(async () => json(503, { code: "DEGRADED", message: "x" }));
+      fetchMock.mockImplementationOnce(
+        () => new Promise((r) => setTimeout(() => r(json(503, { code: "DEGRADED", message: "x" })), 50)),
+      );
+      session = true;
+      open("/dashboard");
+      const outage = await screen.findByRole("alert");
+      expect(outage.textContent).toContain("Hệ thống tạm gián đoạn, thử lại sau");
+      // The same node while the retry waits and after it fails: a remounted live region makes a screen reader
+      // announce the outage again on every retry.
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(outage.isConnected).toBe(true);
+      await act(() => vi.advanceTimersByTimeAsync(50));
+      expect(outage.isConnected).toBe(true);
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(await screen.findByText(PARENT.email)).toBeTruthy();
+      const meCalls = fetchMock.mock.calls.filter(([u]) => String(u).endsWith("/api/auth/me"));
+      expect(meCalls).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps the new session when a slow initial me() answers 401 after login", async () => {
