@@ -23,6 +23,8 @@ RESTART_GAP_S = 30
 # Lease + cycle: a normal takeover after a worker stops leaves a gap of about 15-16 s and must raise nothing.
 NO_DECISION_S = 20
 GPS_FRESH_S = 15
+# When a signal comes back after a gap, gps-cloud has the new fix up to one worker cycle (5 s) before the worker stores it.
+GPS_CONFIRM_S = 10
 FIX_STALE_S = 60
 
 HEALTH = {
@@ -78,6 +80,8 @@ class Watchdog:
         # session id -> decision age when its NO_DECISION fault went out; a smaller age means a new decision.
         self.no_decision = {}
         self.gps_raised = set()
+        # session id -> when its GPS path was first seen stopped.
+        self.gps_since = {}
         self.pending_seen = None
         self.next_notifier = 0
         self.pool = ThreadPoolExecutor(len(self.health))
@@ -103,11 +107,14 @@ class Watchdog:
             # Without decisions no fix is stored either; that case is rule b's, and an adapter restart does not help.
             if decision_age <= NO_DECISION_S and fix_age > FIX_STALE_S and self.gps_fresh(external_id):
                 gps.add(session_id)
+                if self.now() - self.gps_since.setdefault(session_id, self.now()) < GPS_CONFIRM_S:
+                    continue
                 if session_id not in self.gps_raised and self.post_fault("GPS_PATH", child_id):
                     self.gps_raised.add(session_id)
                     self.log(f"MONITORING_FAULT GPS_PATH for child {child_id}")
                 self.restart(ADAPTER_SERVICES, f"GPS path stopped for child {child_id}")
         self.gps_raised &= gps
+        self.gps_since = {k: v for k, v in self.gps_since.items() if k in gps}
 
     def raise_no_decision(self, session_id, child_id, decision_age, active):
         if decision_age >= self.no_decision.get(session_id, float("inf")):
