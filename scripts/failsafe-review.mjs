@@ -8,8 +8,8 @@ const DIRS = ["worker/src", "gps-adapter/src", "checkers/a/src", "checkers/b", "
 const SKIP_DIRS = new Set(["node_modules", ".venv", "__pycache__"]);
 const TEST_FILE = /\.test\.ts$|^test[-_]/;
 const COMMENT = /^\s*(\/\/|\*|\/\*|#)/;
-const TS_SITE = /\bcatch\b|\bsetTimeout\(|AbortSignal\.timeout\(|_timeout\b|TimeoutMillis\b|\breject\(|, reject\)|"rejected"|\.then\(|\.on\("error"/;
-const PY_SITE = /\bexcept\b|\btimeout\b/;
+const TS_SITE = /\bcatch\b|\bsetTimeout\(|AbortSignal\.timeout\(|_timeout\b|TimeoutMillis\b|\breject\(|, reject\)|"rejected"|\.then\(|\.on\("error"|\.status [!=]==|!res\.ok|> MAX_BODY/;
+const PY_SITE = /\bexcept\b|\btimeout\b|> MAX_BODY/;
 // | `file:line` | `code on that line` | outcome |   (a | inside the code cell is written \|)
 const ROW = /^\| `([^`]+):(\d+)` \| `((?:[^`\\]|\\.)*)` \|/;
 
