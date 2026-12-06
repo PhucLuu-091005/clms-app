@@ -64,45 +64,115 @@ function context(s, child) {
       c.probe.close();
       c.probe = s.probe();
     },
+    // A failed restore is logged, never thrown: the scenario's own result and the next restores still count.
+    async restore(label, fn) {
+      try {
+        await fn();
+      } catch (err) {
+        c.log(`restore ${label} failed: ${err.message}`);
+      }
+    },
+    shown: (alertId, timeoutMs = 15_000) =>
+      waitFor(async () => c.probe.events.find((e) => e.name === "alert:new" && e.data.id === alertId), timeoutMs),
   };
   return c;
 }
 
-async function killBackend(c) {
-  const t0 = Date.now();
-  await compose("kill", "server-1");
-  c.log("killed server-1; GET /api/children through lb-1 for 15 s");
-  const answers = [];
-  while (Date.now() - t0 < 15_000) answers.push(await c.s.api("GET", "/children"));
-  const failed = answers.filter((r) => r.status !== 200);
-  const drop = c.probe.events.find((e) => e.name === "disconnect" && e.t >= t0);
-  const back = drop && c.probe.events.find((e) => e.name === "connect" && e.t > drop.t);
-  const socket = !drop ? "socket stayed connected (on server-2)" : back ? `socket reconnected ${secs(back.t - t0)} after the kill` : "socket did not reconnect";
-  c.log(`${answers.length} requests, ${failed.length} failed, slowest ${Math.max(...answers.map((r) => r.ms))} ms; ${socket}`);
-  await compose("up", "-d", "--no-deps", "--wait", "server-1");
-  return {
-    pass: failed.length === 0 && (!drop || (back && back.t - t0 <= 10_000)),
-    summary: `${answers.length - failed.length}/${answers.length} API requests OK, slowest ${Math.max(...answers.map((r) => r.ms))} ms; ${socket}`,
-  };
+const SERVERS = ["server-1", "server-2"];
+const OTHER_PAGE = "another page of this account is open (the alert turned DELIVERED with the probe closed): close it or set EVIDENCE_EMAIL";
+
+// Websockets on port 3000 in the server's own TCP table; nginx keeps no upstream keepalive, so API requests come and go.
+async function websockets(service) {
+  const text = await compose("exec", "-T", service, "cat", "/proc/net/tcp", "/proc/net/tcp6");
+  return text.split("\n").filter((l) => /^\s*\d+: [0-9A-F]+:0BB8 [0-9A-F]+:[0-9A-F]{4} 01 /.test(l)).length;
 }
 
+// Reopens the probe and finds the one server whose websocket count grew with it.
+async function probeServer(c) {
+  for (let i = 0; i < 3; i++) {
+    c.probe.close();
+    await sleep(1500);
+    const before = await Promise.all(SERVERS.map(websockets));
+    c.probe = c.s.probe();
+    if (!(await waitFor(async () => c.probe.connected(), 10_000))) continue;
+    await sleep(1000);
+    const after = await Promise.all(SERVERS.map(websockets));
+    const grown = SERVERS.filter((_, k) => after[k] > before[k]);
+    if (grown.length === 1) return grown[0];
+  }
+  return undefined;
+}
+
+// The server that holds the page's socket dies: the API must go on and the page must reconnect and still get alerts.
+async function killBackend(c) {
+  const holder = await probeServer(c);
+  if (!holder) return { pass: false, summary: "could not tell which server holds the probe socket" };
+  const t0 = Date.now();
+  try {
+    await compose("kill", holder);
+    c.log(`the probe socket was on ${holder}; killed it; GET /api/children through lb-1 for 15 s`);
+    const answers = [];
+    while (Date.now() - t0 < 15_000) answers.push(await c.s.api("GET", "/children"));
+    const failed = answers.filter((r) => r.status !== 200);
+    const slowest = Math.max(...answers.map((r) => r.ms));
+    const drop = c.probe.events.find((e) => e.name === "disconnect" && e.t >= t0);
+    const back = drop && c.probe.events.find((e) => e.name === "connect" && e.t > drop.t);
+    c.log(`${answers.length} requests, ${failed.length} failed, slowest ${slowest} ms; socket ${back ? `reconnected ${secs(back.t - t0)} after the kill` : "did not reconnect"}`);
+    const tDb = await dbNow();
+    await c.area(FAR_AREA);
+    const alert = await c.newAlert(tDb);
+    const shown = alert && (await c.shown(alert.id));
+    const done = shown && (await c.delivered(alert.id, 5000));
+    c.log(`OUT_OF_AREA after the kill: shown on the reconnected page ${Boolean(shown)}, delivered ${done ? secs(done.delivered - alert.created) : "never"} after commit`);
+    return {
+      pass: failed.length === 0 && Boolean(back) && back.t - t0 <= 10_000 && Boolean(done),
+      summary: `${holder} (probe socket) killed: ${answers.length - failed.length}/${answers.length} API requests OK, slowest ${slowest} ms; socket ${back ? `reconnected after ${secs(back.t - t0)} (limit 10 s)` : "never reconnected"}; alert after the kill delivered ${done ? secs(done.delivered - alert.created) : "never"} after commit`,
+    };
+  } finally {
+    await c.restore(holder, () => compose("up", "-d", "--no-deps", "--wait", holder));
+    await c.restore("area", () => c.area(BIG_AREA));
+  }
+}
+
+const FLIP = ["-f", "docker-compose.yml", "-f", "scripts/evidence/fault-injection.checker-a.yml"];
+
+// Phase 1: child INSIDE, A votes OUTSIDE (false alarm side). Phase 2: child OUTSIDE, A votes INSIDE (SAF-1 side).
 async function wrongChecker(c) {
-  await compose("-f", "docker-compose.yml", "-f", "scripts/evidence/fault-injection.checker-a.yml", "up", "-d", "--no-deps", "--wait", "checker-a");
-  const t0 = await dbNow();
-  c.log("checker-a now answers the opposite of checker-c; child is INSIDE; watching 20 s");
-  await sleep(20_000);
-  // Only decisions that reached the checkers say anything about the voter.
-  const ds = (await c.decisions(t0)).filter((d) => d.vote_b);
-  const [iso] = await rows(`SELECT ${epoch("occurred_at")} AS at FROM checker_faults WHERE checker = 'A' AND kind = 'ISOLATED' AND occurred_at > ${at(t0)} ORDER BY id LIMIT 1`);
-  const wrongA = ds.filter((d) => d.vote_a === "OUTSIDE").length;
-  for (const d of ds) c.log(`decision ${d.id}: ${d.result} votes ${d.vote_a}/${d.vote_b}/${d.vote_c}`);
-  await compose("up", "-d", "--no-deps", "--wait", "checker-a");
-  c.log("checker-a restored");
-  const allRight = ds.every((d) => d.result === "INSIDE" && d.vote_a !== "INSIDE");
-  return {
-    pass: ds.length >= 3 && allRight && wrongA > 0 && Boolean(iso),
-    summary: `${ds.filter((d) => d.result === "INSIDE").length}/${ds.length} decisions INSIDE (correct) with A voting OUTSIDE ${wrongA}x; A isolated ${iso ? `${secs(iso.at - t0)} after the fault` : "never"}`,
-  };
+  try {
+    await compose(...FLIP, "up", "-d", "--no-deps", "--wait", "checker-a");
+    const t0 = await dbNow();
+    c.log("phase 1: checker-a answers the opposite of checker-c; child INSIDE; watching 20 s");
+    await sleep(20_000);
+    // Only decisions that reached the checkers say anything about the voter.
+    const ds = (await c.decisions(t0)).filter((d) => d.vote_b);
+    const [iso] = await rows(`SELECT ${epoch("occurred_at")} AS at FROM checker_faults WHERE checker = 'A' AND kind = 'ISOLATED' AND occurred_at > ${at(t0)} ORDER BY id LIMIT 1`);
+    for (const d of ds) c.log(`decision ${d.id}: ${d.result} votes ${d.vote_a}/${d.vote_b}/${d.vote_c}`);
+    const phase1 = ds.length >= 3 && ds.every((d) => d.result === "INSIDE" && d.vote_a !== "INSIDE") && ds.some((d) => d.vote_a === "OUTSIDE") && Boolean(iso);
+
+    // A must be back in the vote, or phase 2 would only see an isolated A.
+    await compose("up", "-d", "--no-deps", "--wait", "checker-a");
+    const back = await waitFor(async () => (await rows(`SELECT 1 FROM checker_faults WHERE checker = 'A' AND kind = 'READMITTED' AND occurred_at > ${at(t0)}`))[0], 75_000, 2000);
+    c.log(`checker-a restored; readmitted: ${Boolean(back)}`);
+    await compose(...FLIP, "up", "-d", "--no-deps", "--wait", "checker-a");
+    const t1 = await dbNow();
+    await c.area(FAR_AREA);
+    c.log("phase 2: flip proxy again; child moved OUTSIDE its area; watching 20 s");
+    await sleep(20_000);
+    const far = (await c.decisions(t1, `AND area_id = (SELECT id FROM areas WHERE child_id = '${c.child}' AND active)`)).filter((d) => d.vote_b);
+    for (const d of far) c.log(`decision ${d.id}: ${d.result} votes ${d.vote_a}/${d.vote_b}/${d.vote_c}`);
+    const alerts = await c.alerts(t1);
+    const phase2 =
+      far.length >= 3 && far.every((d) => d.result === "OUTSIDE" && d.vote_a !== "OUTSIDE") && far.some((d) => d.vote_a === "INSIDE") && alerts.length === 1;
+    return {
+      pass: phase1 && Boolean(back) && phase2,
+      summary:
+        `INSIDE child: ${ds.filter((d) => d.result === "INSIDE").length}/${ds.length} decisions INSIDE with A voting OUTSIDE ${ds.filter((d) => d.vote_a === "OUTSIDE").length}x, A isolated ${iso ? `${secs(iso.at - t0)} after the fault` : "never"}; ` +
+        `OUTSIDE child: ${far.filter((d) => d.result === "OUTSIDE").length}/${far.length} decisions OUTSIDE, never INSIDE, with A voting INSIDE ${far.filter((d) => d.vote_a === "INSIDE").length}x, ${alerts.length} OUT_OF_AREA alert`,
+    };
+  } finally {
+    await c.restore("checker-a", () => compose("up", "-d", "--no-deps", "--wait", "checker-a"));
+    await c.restore("area", () => c.area(BIG_AREA));
+  }
 }
 
 async function killDbPrimary(c) {
@@ -110,6 +180,14 @@ async function killDbPrimary(c) {
   const { config_version: marker } = await c.area(BIG_AREA);
   const tDb = await dbNow();
   const t0 = Date.now();
+  try {
+    return await afterLeaderKill(c, leader, marker, tDb, t0);
+  } finally {
+    await c.restore(leader, () => compose("start", leader));
+  }
+}
+
+async function afterLeaderKill(c, leader, marker, tDb, t0) {
   await compose("kill", leader);
   c.log(`area version ${marker} committed through the API, then killed the leader ${leader}; a write every ~1 s`);
   let writeMs;
@@ -145,15 +223,27 @@ async function replicaLoss(c) {
       c.log(`${label}: write ${r.status} in ${r.ms} ms`);
     }
   };
-  await docker("network", "disconnect", net, id);
-  c.log(`disconnected ${replica} from ${net}`);
-  await write("network lost");
   // The alias keeps the name db-N that Patroni and HAProxy use.
-  await docker("network", "connect", "--alias", replica, net, id);
-  await docker("pause", id);
-  c.log(`reconnected and paused ${replica}`);
-  await write("paused");
-  await docker("unpause", id);
+  const reconnect = () => docker("network", "connect", "--alias", replica, net, id);
+  try {
+    await docker("network", "disconnect", net, id);
+    c.log(`disconnected ${replica} from ${net}`);
+    await write("network lost");
+    await reconnect();
+    // A streaming replica that hangs stays "streaming" until wal_sender_timeout (RUN-NOTES B8): pause one of those.
+    const streaming = await waitFor(clusterHealthy, 120_000, 2000);
+    await docker("pause", id);
+    c.log(`reconnected ${replica}, streaming again: ${Boolean(streaming)}; paused it`);
+    await write("paused");
+  } finally {
+    await c.restore("network", async () => {
+      if (!(await docker("inspect", "-f", "{{len .NetworkSettings.Networks}}", id)).startsWith("0")) return;
+      await reconnect();
+    });
+    await c.restore("unpause", async () => {
+      if ((await docker("inspect", "-f", "{{.State.Paused}}", id)) === "true") await docker("unpause", id);
+    });
+  }
   const t0 = Date.now();
   const healed = await waitFor(clusterHealthy, 120_000, 2000);
   c.log(`unpaused ${replica}; streaming again after ${healed ? secs(Date.now() - t0) : "never"}`);
@@ -166,6 +256,14 @@ async function replicaLoss(c) {
 
 // SAF-1: every decision on bad GPS data must be UNKNOWN, never INSIDE.
 async function badGps(c) {
+  try {
+    return await badGpsModes(c);
+  } finally {
+    await c.restore("gps-cloud", () => gpsControl({ fault: "none" }));
+  }
+}
+
+async function badGpsModes(c) {
   const parts = [];
   let pass = true;
   for (const fault of ["null", "malformed", "wrongDevice", "jump", "delay", "http500"]) {
@@ -191,71 +289,97 @@ async function killNotifier(c) {
     await c.area(BIG_AREA);
     await c.firstResult("INSIDE", await dbNow(), 20_000);
     const t0 = await dbNow();
-    await compose("kill", ...services);
-    await c.area(FAR_AREA);
-    const alert = await c.newAlert(t0);
-    const done = alert && (await c.delivered(alert.id, limitMs + 10_000));
-    const count = (await c.alerts(t0)).length;
-    const ms = done ? done.delivered - alert.created : undefined;
-    c.log(`killed ${services.join(" + ")}: OUT_OF_AREA delivered ${ms !== undefined ? secs(ms) : "never"} after commit (limit ${secs(limitMs)}), ${count} alert(s)`);
-    await compose("up", "-d", "--no-deps", "--wait", ...services);
-    return { ok: ms !== undefined && ms <= limitMs && count === 1, text: `${services.join("+")} killed: delivered ${ms !== undefined ? secs(ms) : "never"}` };
+    try {
+      await compose("kill", ...services);
+      await c.area(FAR_AREA);
+      const alert = await c.newAlert(t0);
+      const done = alert && (await c.delivered(alert.id, limitMs + 10_000));
+      const count = (await c.alerts(t0)).length;
+      const ms = done ? done.delivered - alert.created : undefined;
+      c.log(`killed ${services.join(" + ")}: OUT_OF_AREA delivered ${ms !== undefined ? secs(ms) : "never"} after commit (limit ${secs(limitMs)}), ${count} alert(s)`);
+      return { ok: ms !== undefined && ms <= limitMs && count === 1, text: `${services.join("+")} killed: delivered ${ms !== undefined ? secs(ms) : "never"}` };
+    } finally {
+      await c.restore(services.join("+"), () => compose("up", "-d", "--no-deps", "--wait", ...services));
+    }
   };
-  // One notifier left keeps delivering; with both dead the alert waits in the outbox for the watchdog restart.
-  const one = await step(["notifier-1"], 10_000);
-  const both = await step(["notifier-1", "notifier-2"], 45_000);
-  await c.area(BIG_AREA);
+  let one, both;
+  try {
+    // One notifier left keeps delivering; with both dead the alert waits in the outbox for the watchdog restart.
+    one = await step(["notifier-1"], 10_000);
+    both = await step(["notifier-1", "notifier-2"], 45_000);
+  } finally {
+    await c.restore("area", () => c.area(BIG_AREA));
+  }
   return { pass: one.ok && both.ok, summary: `${one.text} (limit 10 s); ${both.text} (watchdog restart, limit 45 s); 1 alert each` };
 }
 
 async function clientDisconnect(c) {
   c.probe.close();
-  const t0 = await dbNow();
-  await c.area(FAR_AREA);
-  const alert = await c.newAlert(t0);
-  await sleep(8000);
-  const [waiting] = alert ? await rows(`SELECT status, attempts FROM alerts WHERE id = '${alert.id}'`) : [];
-  c.log(`page closed; alert ${waiting?.status} after ${waiting?.attempts} sends`);
-  c.probe = c.s.probe();
-  const connected = await waitFor(async () => c.probe.events.find((e) => e.name === "connect"), 15_000);
-  const got = alert && (await waitFor(async () => c.probe.events.find((e) => e.name === "alert:new" && e.data.id === alert.id), 15_000));
-  const ms = got && connected ? got.t - connected.t : undefined;
-  c.log(`page back; alert shown ${ms !== undefined ? secs(ms) : "never"} after the reconnect`);
-  await c.area(BIG_AREA);
-  return {
-    pass: waiting?.status === "PENDING" && ms !== undefined && ms <= 10_000,
-    summary: `alert stayed PENDING (${waiting?.attempts} sends) while no page was open; shown ${ms !== undefined ? secs(ms) : "never"} after the page reconnected (limit 10 s)`,
-  };
+  try {
+    const t0 = await dbNow();
+    await c.area(FAR_AREA);
+    const alert = await c.newAlert(t0);
+    await sleep(8000);
+    const [waiting] = alert ? await rows(`SELECT status, attempts FROM alerts WHERE id = '${alert.id}'`) : [];
+    c.log(`page closed; alert ${waiting?.status} after ${waiting?.attempts} sends`);
+    if (waiting?.status === "DELIVERED") return { pass: false, summary: OTHER_PAGE };
+    c.probe = c.s.probe();
+    const connected = await waitFor(async () => c.probe.events.find((e) => e.name === "connect"), 15_000);
+    const got = alert && (await c.shown(alert.id));
+    const ms = got && connected ? got.t - connected.t : undefined;
+    c.log(`page back; alert shown ${ms !== undefined ? secs(ms) : "never"} after the reconnect`);
+    return {
+      pass: waiting?.status === "PENDING" && ms !== undefined && ms <= 10_000,
+      summary: `alert stayed PENDING (${waiting?.attempts} sends) while no page was open; shown ${ms !== undefined ? secs(ms) : "never"} after the page reconnected (limit 10 s)`,
+    };
+  } finally {
+    await c.restore("area", () => c.area(BIG_AREA));
+  }
 }
 
 async function monitoringOffPending(c) {
   c.probe.close();
-  const t0 = await dbNow();
-  await c.area(FAR_AREA);
-  const alert = await c.newAlert(t0);
-  await c.monitoring(false);
-  const [a] = alert ? await rows(`SELECT status, delivered_at FROM alerts WHERE id = '${alert.id}'`) : [];
-  const [session] = alert ? await rows(`SELECT ${epoch("stopped_at")} AS stopped FROM monitoring_sessions WHERE id = '${alert.session_id}'`) : [];
-  c.log(`alert PENDING with no page open; monitoring off -> alert ${a?.status}`);
-  c.probe = c.s.probe();
-  await sleep(8000);
-  const pushed = alert && c.probe.events.some((e) => e.name === "alert:new" && e.data.id === alert.id);
-  const after = session?.stopped ? (await c.decisions(session.stopped, `AND session_id = '${alert.session_id}'`)).length : -1;
-  c.log(`page reopened: alert pushed ${pushed}; decisions after the stop ${after}`);
-  await c.area(BIG_AREA);
-  await c.monitoring(true);
-  return {
-    pass: a?.status === "CANCELLED" && a.delivered_at === null && !pushed && after === 0,
-    summary: `pending alert ${a?.status ?? "missing"}, never delivered: ${a?.delivered_at === null && !pushed}; decisions after the stop: ${after}`,
-  };
+  try {
+    const t0 = await dbNow();
+    await c.area(FAR_AREA);
+    const alert = await c.newAlert(t0);
+    // One resend round: an open page of the same account would mark it DELIVERED by now.
+    await sleep(2000);
+    if (alert && (await rows(`SELECT 1 FROM alerts WHERE id = '${alert.id}' AND status = 'DELIVERED'`))[0]) return { pass: false, summary: OTHER_PAGE };
+    await c.monitoring(false);
+    const [a] = alert ? await rows(`SELECT status, delivered_at FROM alerts WHERE id = '${alert.id}'`) : [];
+    const [session] = alert ? await rows(`SELECT ${epoch("stopped_at")} AS stopped FROM monitoring_sessions WHERE id = '${alert.session_id}'`) : [];
+    c.log(`alert PENDING with no page open; monitoring off -> alert ${a?.status}`);
+    c.probe = c.s.probe();
+    await sleep(8000);
+    const pushed = alert && c.probe.events.some((e) => e.name === "alert:new" && e.data.id === alert.id);
+    const after = session?.stopped ? (await c.decisions(session.stopped, `AND session_id = '${alert.session_id}'`)).length : -1;
+    c.log(`page reopened: alert pushed ${pushed}; decisions after the stop ${after}`);
+    return {
+      pass: a?.status === "CANCELLED" && a.delivered_at === null && !pushed && after === 0,
+      summary: `pending alert ${a?.status ?? "missing"}, never delivered: ${a?.delivered_at === null && !pushed}; decisions after the stop: ${after}`,
+    };
+  } finally {
+    await c.restore("area", () => c.area(BIG_AREA));
+    await c.restore("monitoring", () => c.monitoring(true));
+  }
 }
 
 async function killLeaseWorker(c) {
-  const t0 = await dbNow();
-  await c.area(FAR_AREA);
-  const alert = await c.newAlert(t0);
-  const [lease] = await rows(`SELECT worker_id, token FROM worker_leases WHERE child_id = '${c.child}'`);
-  const tKill = await dbNow();
+  let lease;
+  try {
+    const t0 = await dbNow();
+    await c.area(FAR_AREA);
+    const alert = await c.newAlert(t0);
+    [lease] = await rows(`SELECT worker_id, token FROM worker_leases WHERE child_id = '${c.child}'`);
+    return await afterWorkerKill(c, t0, alert, lease, await dbNow());
+  } finally {
+    await c.restore("area", () => c.area(BIG_AREA));
+    if (lease) await c.restore(lease.worker_id, () => compose("up", "-d", "--no-deps", "--wait", lease.worker_id));
+  }
+}
+
+async function afterWorkerKill(c, t0, alert, lease, tKill) {
   await compose("kill", lease.worker_id);
   c.log(`child OUTSIDE with one alert; killed the lease holder ${lease.worker_id} (token ${lease.token})`);
   const taken = await waitFor(async () => (await c.decisions(tKill, `AND lease_token <> ${lease.token}`))[0], 40_000);
@@ -264,8 +388,6 @@ async function killLeaseWorker(c) {
   const [now] = await rows(`SELECT worker_id FROM worker_leases WHERE child_id = '${c.child}'`);
   const ms = taken ? taken.at - tKill : undefined;
   c.log(`taken over by ${now?.worker_id} ${ms !== undefined ? secs(ms) : "never"} after the kill (${taken?.result}); OUT_OF_AREA alerts in the episode: ${count}`);
-  await c.area(BIG_AREA);
-  await compose("up", "-d", "--no-deps", "--wait", lease.worker_id);
   return {
     pass: ms !== undefined && ms <= 20_000 && taken.result === "OUTSIDE" && count === 1,
     summary: `${lease.worker_id} killed; ${now?.worker_id} decided ${ms !== undefined ? secs(ms) : "never"} later (limit 20 s), ${count} alert for the episode`,
@@ -294,8 +416,20 @@ async function main() {
   const child = await s.ensureChild("FI child", "fi-01", BIG_AREA);
   await gpsControl({ action: "restart", fault: "none", speed: 1 });
   const c = context(s, child);
-  await c.monitoring(true);
   const summary = [];
+  try {
+    await c.monitoring(true);
+    await runAll(c, picked, outDir, summary);
+  } finally {
+    c.probe.close();
+    await c.restore("gps-cloud", () => gpsControl({ fault: "none" }));
+    await c.restore("monitoring", () => c.monitoring(false));
+  }
+  report(outDir, "summary.txt", summary);
+  process.exitCode = summary.length === picked.length && summary.every((l) => l.startsWith("PASS")) ? 0 : 1;
+}
+
+async function runAll(c, picked, outDir, summary) {
   for (const n of picked) {
     const [name, run] = SCENARIOS[n - 1];
     const nn = String(n).padStart(2, "0");
@@ -317,10 +451,6 @@ async function main() {
     summary.push(line);
     console.log(line);
   }
-  report(outDir, "summary.txt", summary);
-  c.probe.close();
-  await c.monitoring(false);
-  process.exitCode = summary.every((l) => l.startsWith("PASS")) ? 0 : 1;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) await main();
