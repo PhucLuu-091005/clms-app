@@ -3,6 +3,9 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { Navigate, useLocation } from "react-router-dom";
 import { ApiFailure, api, OUTAGE, setUnauthorizedHandler } from "./api";
 
+// Same pace as the socket retry; 20 calls a minute stay under the account limit of 60.
+const ME_RETRY_MS = 3000;
+
 // undefined = still asking the server, null = logged out.
 type Session = Parent | null | undefined;
 interface Auth {
@@ -25,17 +28,28 @@ export function useAuth(): Auth {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [parent, setParent] = useState<Session>(undefined);
   const [loadFailed, setLoadFailed] = useState(false);
+  // loadFailed stays true across retries, so a counter re-arms the retry after each failure.
+  const [failures, setFailures] = useState(0);
   // A login or register wins over a slower initial me() answer.
   const settled = useRef(false);
 
+  // The outage screen stays up while a retry waits, so its live region is not announced again on each try.
   const load = () => {
-    setLoadFailed(false);
     api.me().then(
-      (p) => settled.current || setParent(p),
+      (p) => {
+        if (settled.current) return;
+        setLoadFailed(false);
+        setParent(p);
+      },
       (err) => {
         if (settled.current) return;
-        if (err instanceof ApiFailure && err.status === 401) setParent(null);
-        else setLoadFailed(true);
+        if (err instanceof ApiFailure && err.status === 401) {
+          setLoadFailed(false);
+          setParent(null);
+        } else {
+          setLoadFailed(true);
+          setFailures((n) => n + 1);
+        }
       },
     );
   };
@@ -45,9 +59,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     load();
   }, []);
 
+  // SAF-2: after a reload during a failover the parent sees no alert until me() answers, so do not wait for a click.
+  useEffect(() => {
+    if (!loadFailed) return;
+    const t = setTimeout(load, ME_RETRY_MS);
+    return () => clearTimeout(t);
+  }, [loadFailed, failures]);
+
   const enter = async (call: Promise<Parent>) => {
     const p = await call;
     settled.current = true;
+    setLoadFailed(false);
     setParent(p);
   };
 
