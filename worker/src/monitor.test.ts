@@ -331,7 +331,14 @@ describe.skipIf(!testDatabaseUrl)("createMonitor", () => {
     fetchFix.mockResolvedValue(okFix(58_000));
     await monitor("w1").tick();
     await pool.query("UPDATE location_fixes SET recorded_at = recorded_at - interval '3 seconds'");
-    await monitor("w2").probe();
+    const query = vi.spyOn(pool, "query");
+    try {
+      await monitor("w2").probe();
+      // No lease attempt at all: the live lease of w1 would refuse it, but the probe must not even pick the child.
+      expect(query.mock.calls.filter(([sql]) => String(sql).includes("INSERT INTO worker_leases"))).toEqual([]);
+    } finally {
+      query.mockRestore();
+    }
     expect(fetchFix).toHaveBeenCalledTimes(1);
     expect(await alerts()).toEqual([]);
   });
