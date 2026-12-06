@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AreaMap } from "./AreaMap";
 
 type Call = { kind: string; args: unknown[] };
-const fake = vi.hoisted(() => ({ tiles: [] as unknown[][], layers: [] as Call[], fits: [] as unknown[], views: [] as unknown[][], tips: [] as unknown[][], click: null as null | ((e: unknown) => void) }));
+const fake = vi.hoisted(() => ({ tiles: [] as unknown[][], layers: [] as Call[], fits: [] as unknown[], views: [] as unknown[][], tips: [] as unknown[][], zoom: 15, click: null as null | ((e: unknown) => void) }));
 
 // jsdom has no SVG or canvas renderer, so the test checks what the component asks Leaflet to draw.
 vi.mock("leaflet", () => {
@@ -16,7 +16,7 @@ vi.mock("leaflet", () => {
   };
   const map = {
     setView: (...args: unknown[]) => (fake.views.push(args), map),
-    getZoom: () => 15,
+    getZoom: () => fake.zoom,
     on: (_event: string, fn: (e: unknown) => void) => void (fake.click = fn),
     fitBounds: (b: unknown) => void fake.fits.push(b),
     getCenter: () => ({ wrap: () => ({ lat: 1, lng: 2 }) }),
@@ -46,6 +46,7 @@ afterEach(() => {
   fake.fits.splice(0);
   fake.views.splice(0);
   fake.tips.splice(0);
+  fake.zoom = 15;
 });
 
 describe("AreaMap", () => {
@@ -93,20 +94,38 @@ describe("AreaMap", () => {
     ]);
   });
 
-  it("labels the child marker with the child's name", () => {
-    render(<AreaMap {...base} />);
-    expect(fake.tips).toEqual([["Child A", expect.objectContaining({ permanent: true })]]);
+  // Leaflet writes string tooltip content with innerHTML; a child name is free text from the parent.
+  it("labels the child marker with the child's name as text, never as HTML", () => {
+    render(<AreaMap {...base} childName="<b>Bé</b>" />);
+    const [content, opts] = fake.tips[0] as [HTMLElement, { permanent: boolean; opacity: number }];
+    expect(content.textContent).toBe("<b>Bé</b>");
+    expect(content.children).toHaveLength(0);
+    expect(opts.permanent).toBe(true);
+    expect(opts.opacity).toBeGreaterThan(0.8);
+  });
+
+  it("AC5: dims the name label with the marker when the fix is stale", () => {
+    render(<AreaMap {...base} stale />);
+    expect((fake.tips[0]![1] as { opacity: number }).opacity).toBeLessThanOrEqual(0.4);
   });
 
   it("moves the map to the child's position, closer in when the map is far out", async () => {
     render(<AreaMap {...base} />);
     fake.views.splice(0);
-    await userEvent.setup().click(screen.getByRole("button", { name: "Về vị trí của Child A" }));
+    await userEvent.setup().click(screen.getByRole("button", { name: "Về vị trí của bé Child A" }));
     expect(fake.views).toEqual([[[FIX.lat, FIX.lon], 17]]);
+  });
+
+  it("keeps a closer zoom when it jumps to the child's position", async () => {
+    render(<AreaMap {...base} />);
+    fake.views.splice(0);
+    fake.zoom = 18;
+    await userEvent.setup().click(screen.getByRole("button", { name: "Về vị trí của bé Child A" }));
+    expect(fake.views).toEqual([[[FIX.lat, FIX.lon], 18]]);
   });
 
   it("disables the jump button until the child has a position", () => {
     render(<AreaMap {...base} fix={null} />);
-    expect((screen.getByRole("button", { name: "Về vị trí của Child A" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Về vị trí của bé Child A" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

@@ -80,7 +80,8 @@ select {
   font: inherit;
   color: var(--ink);
   background: var(--surface);
-  border: 1px solid #d9d8d4;
+  /* 3.3:1 on white: a field boundary needs 3:1 (WCAG 1.4.11). */
+  border: 1px solid #8f8e89;
   border-radius: 6px;
 }
 input[aria-invalid="true"] {
@@ -168,6 +169,10 @@ a:hover {
 .dimmed {
   opacity: 0.45;
 }
+.stale-note {
+  font-weight: 600;
+  color: var(--warn);
+}
 .topbar {
   display: flex;
   align-items: flex-start;
@@ -206,29 +211,25 @@ a:hover {
   border-radius: 4px;
 }
 /* Linking a device and adding a child are small actions, so their field and button share one row. */
-.child > form:first-of-type,
-.card.wide > form {
+.inline-form {
   display: grid;
   grid-template-columns: 1fr auto;
   column-gap: 0.5rem;
   align-items: end;
 }
-.child > form:first-of-type > :is(label, p),
-.card.wide > form > :is(label, p) {
+.inline-form > :is(label, p) {
   grid-column: 1 / -1;
 }
-.child > form:first-of-type > input,
-.card.wide > form > input {
+.inline-form > input {
   grid-row: 2;
 }
-.child > form:first-of-type > button,
-.card.wide > form > button {
+.inline-form > button {
   grid-row: 2;
   grid-column: 2;
   width: auto;
   margin: 0;
 }
-.card.wide > form {
+.card.wide > .inline-form {
   margin-top: 2rem;
   padding-top: 1.5rem;
   border-top: 1px solid var(--line);
@@ -267,8 +268,8 @@ a:hover {
   background: var(--ok-bg);
 }
 .badge.outside {
-  color: var(--danger);
-  background: var(--danger-bg);
+  color: #fff;
+  background: #b42318;
 }
 .badge.unknown {
   color: var(--warn);
@@ -287,8 +288,8 @@ button.map-jump {
   position: absolute;
   top: 0.75rem;
   right: 0.75rem;
-  /* Above the Leaflet panes (400) and controls (800), so the tiles never cover it. */
-  z-index: 1000;
+  /* Above the Leaflet control corners (1000), so no map layer covers it. */
+  z-index: 1001;
   width: auto;
   margin: 0;
   padding: 0.4rem 0.8rem;
@@ -331,12 +332,9 @@ button.map-jump:hover:not(:disabled) {
   border: 2px solid;
   border-radius: 50%;
 }
-.swatch.point {
+.swatch.small {
   width: 0.55rem;
   height: 0.55rem;
-}
-.swatch.stale {
-  opacity: 0.4;
 }
 /* SAF-2: the open alert stays loud on purpose; it is the one place the page uses a strong colour. */
 .alert-banner {
@@ -360,6 +358,9 @@ button.map-jump:hover:not(:disabled) {
   background: #fff;
   border-color: #fff;
 }
+.alert-banner :focus-visible {
+  outline-color: #fff;
+}
 .alert-banner button:hover:not(:disabled) {
   background: #fdebec;
 }
@@ -382,6 +383,10 @@ button.map-jump:hover:not(:disabled) {
 .history li {
   padding: 0.6rem 0;
   border-bottom: 1px solid var(--line);
+}
+.history li.dimmed {
+  color: var(--muted);
+  opacity: 1;
 }
 .history li:last-child {
   border-bottom: 0;

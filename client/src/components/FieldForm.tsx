@@ -39,7 +39,7 @@ export function FieldForm({ id, label, button, buttonLabel, valid, invalidMessag
   }
 
   return (
-    <form onSubmit={onSubmit} noValidate>
+    <form onSubmit={onSubmit} noValidate className="inline-form">
       <label htmlFor={id}>{label}</label>
       <input
         id={id}
