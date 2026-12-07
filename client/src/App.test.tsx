@@ -399,7 +399,8 @@ describe("review round 1", () => {
     open("/dashboard");
     const user = userEvent.setup();
     const button = await screen.findByRole("button", { name: "Đăng xuất" });
-    fetchMock.mockImplementationOnce(async () => json(503, { code: "DEGRADED", message: "x" }));
+    // Only the logout fails: a once-mock can be taken by a dashboard load that starts after the button shows.
+    override = (url) => (url === "/api/auth/logout" ? json(503, { code: "DEGRADED", message: "x" }) : undefined);
     await user.click(button);
     // D4-10: under a loaded test run the default 1 s was too short.
     expect((await screen.findByRole("alert", {}, { timeout: 5000 })).textContent).toBe("Hệ thống tạm gián đoạn, thử lại sau");
