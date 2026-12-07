@@ -2,6 +2,8 @@
 
 Monorepo of the CLMS web app. Node >= 22.18 and Python 3 are required.
 
+Start with [`docs/architecture.md`](docs/architecture.md): diagrams of the containers, the monitoring cycle, alert delivery and the data model, and a map of where each part lives.
+
 ## Layout
 
 | Folder | Language | Role |
