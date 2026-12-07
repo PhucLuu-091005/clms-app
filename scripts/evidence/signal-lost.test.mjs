@@ -26,6 +26,19 @@ describe("findGaps", () => {
       expect(g.toS - g.fromS).toBeLessThanOrEqual(150);
     }
   });
+
+  const real = (file) => findGaps(parseExport(readFileSync(new URL(`../../data/exports/${file}`, import.meta.url), "utf8")));
+
+  it("phone-real.csv, the iPhone export, parses and holds its one 208 s signal loss", () => {
+    expect(real("phone-real.csv").map((g) => Math.round(g.toS - g.fromS))).toEqual([208]);
+  });
+
+  it("phone-real-gaps.csv holds 3 laps of the real loss plus 6 added gaps of 70-150 s", () => {
+    const lengths = real("phone-real-gaps.csv").map((g) => g.toS - g.fromS);
+    expect(lengths.filter((s) => Math.round(s) === 208)).toHaveLength(3);
+    expect(lengths.filter((s) => s >= 70 && s <= 150)).toHaveLength(6);
+    expect(lengths).toHaveLength(9);
+  });
 });
 
 describe("scoreTrials", () => {
